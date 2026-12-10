@@ -2,7 +2,12 @@
 // 0.0.7：合并文章与新闻撰写后，由统一的文章上传流程在 form.isNews 时调用
 // 0.0.14：新增 removeNewsItem —— 隐藏新闻时从各新闻区移除卡片/列表项
 import { getFile, putFile } from './github-client';
-import { insertTextCard, replacePosterAndDemote } from '../templates/news-card';
+import {
+  insertTextCard,
+  removeLatestArticleBannerIfMatches,
+  replacePosterAndDemote,
+  upsertLatestArticleBanner,
+} from '../templates/news-card';
 import { insertNewsListItem } from '../templates/news-list-item';
 import type { NewsKind } from '../types';
 
@@ -236,4 +241,86 @@ export async function removeNewsItem(opts: NewsSyncOptions): Promise<string[]> {
 
 function escapeRegex(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * 同步主页与英文主页新闻板块上方的「最新文章」横幅（非隐藏文章与知识词条共用）
+ * @param opts.relHref 相对于站点根的路径（如 library/paper/fooBar.html 或 knowledge-hall/categories/phenomenon/bar.html）
+ */
+export async function syncLatestArticleBanner(opts: {
+  title: string;
+  titleEn: string;
+  publishDate: string;
+  relHref: string;
+}): Promise<string[]> {
+  const steps: string[] = [];
+  const why = (e: unknown) => (e as Error).message || String(e);
+  const zhHref = `./${opts.relHref.replace(/^\.\//, '')}`;
+  const enHref = `../${opts.relHref.replace(/^\.\//, '')}`;
+
+  try {
+    const { content, sha } = await getFile('index.html');
+    const updated = upsertLatestArticleBanner(
+      content,
+      { title: opts.title, publishDate: opts.publishDate, href: zhHref },
+      false,
+    );
+    if (updated !== content) {
+      await putFile('index.html', updated, { sha, message: `更新最新文章横幅：${opts.title}（移动端 App）` });
+      steps.push('index.html 最新文章横幅已更新');
+    }
+  } catch (e) {
+    steps.push(`index.html 最新文章横幅更新失败：${why(e)}`);
+  }
+
+  try {
+    const { content, sha } = await getFile('en/index.html');
+    const updated = upsertLatestArticleBanner(
+      content,
+      { title: opts.titleEn || opts.title, publishDate: opts.publishDate, href: enHref },
+      true,
+    );
+    if (updated !== content) {
+      await putFile('en/index.html', updated, { sha, message: `Latest article banner: ${opts.titleEn || opts.title} (mobile app)` });
+      steps.push('en/index.html 最新文章横幅已更新');
+    }
+  } catch (e) {
+    steps.push(`en/index.html 最新文章横幅更新失败：${why(e)}`);
+  }
+
+  return steps;
+}
+
+/**
+ * 当文章被设为隐藏时，若主页「最新文章」横幅指向它，则撤下或回退
+ */
+export async function removeLatestArticleBanner(relHref: string): Promise<string[]> {
+  const steps: string[] = [];
+  const why = (e: unknown) => (e as Error).message || String(e);
+  const zhHref = `./${relHref.replace(/^\.\//, '')}`;
+  const enHref = `../${relHref.replace(/^\.\//, '')}`;
+
+  try {
+    const { content, sha } = await getFile('index.html');
+    const updated = removeLatestArticleBannerIfMatches(content, zhHref, false);
+    if (updated !== content) {
+      await putFile('index.html', updated, { sha, message: `撤下隐藏文章横幅（移动端 App）` });
+      steps.push('index.html 已撤下隐藏文章横幅');
+    }
+  } catch (e) {
+    steps.push(`index.html 撤下横幅失败：${why(e)}`);
+  }
+
+  try {
+    const { content, sha } = await getFile('en/index.html');
+    const updated = removeLatestArticleBannerIfMatches(content, enHref, true);
+    if (updated !== content) {
+      await putFile('en/index.html', updated, { sha, message: `Remove hidden article banner (mobile app)` });
+      steps.push('en/index.html 已撤下隐藏文章横幅');
+    }
+  } catch (e) {
+    steps.push(`en/index.html 撤下横幅失败：${why(e)}`);
+  }
+
+  return steps;
 }

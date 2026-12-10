@@ -23,9 +23,10 @@ import { useDraftsStore } from '../../src/store/drafts-store';
 import { getFile, putFile } from '../../src/lib/github-client';
 import { buildPreviewHtml, getSiteCss, PREVIEW_BASE_URL } from '../../src/lib/site-style';
 import { validateArticleHtml, validateKnowledgeHtml } from '../../src/templates/validators';
-import { KNOWLEDGE_CATEGORIES } from '../../src/templates/knowledge-entry';
+import { generateKnowledgeEntryHtml, KNOWLEDGE_CATEGORIES } from '../../src/templates/knowledge-entry';
 import { generateArticleHtml } from '../../src/templates/article';
 import { nowFormatted } from '../../src/lib/date-format';
+import { toCamelCaseFileSlug } from '../../src/lib/path-codec';
 import { publishKnowledgeEntry } from '../../src/lib/knowledge-sync';
 import {
   buildSearchKeywords,
@@ -35,7 +36,7 @@ import {
   removeFromLibraryHtml,
   removeFromNavigatorHtml,
 } from '../../src/lib/article-sync';
-import { removeNewsItem, syncNewsSections } from '../../src/lib/news-sync';
+import { removeLatestArticleBanner, removeNewsItem, syncLatestArticleBanner, syncNewsSections } from '../../src/lib/news-sync';
 import { SPACING, useTheme, type Palette } from '../../src/theme';
 
 export function PreviewScreen() {
@@ -138,10 +139,11 @@ export function PreviewScreen() {
     if (!generatedHtml) return [];
     const title = form.title.trim();
     const titleEn = form.titleEn.trim();
+    const fileSlug = toCamelCaseFileSlug(titleEn) || titleEn;
     const steps: string[] = [];
-    const filePath = `library/${category.dir}/${titleEn}.html`;
+    const filePath = `library/${category.dir}/${fileSlug}.html`;
     const posterPath = form.isNews && newsKind === 'poster' && posterBase64
-      ? `image/poster/${titleEn}.png`
+      ? `image/poster/${fileSlug}.png`
       : null;
 
     // 1. 上传海报（如有）
@@ -153,11 +155,12 @@ export function PreviewScreen() {
       steps.push(`海报已上传：${posterPath}`);
     }
 
-    // 2. 自动获取上传时的时间作为最终真正的发布时间，并重新生成最终发布 HTML
+    // 2. 自动获取上传时的时间作为最终真正的发布时间与最后改动时间，并重新生成最终发布 HTML
     const uploadTime = nowFormatted();
     setField('publishDate', uploadTime);
+    setField('lastModified', uploadTime);
     const finalHtml = generateArticleHtml(
-      { ...form, publishDate: uploadTime },
+      { ...form, publishDate: uploadTime, lastModified: uploadTime },
       category.dir,
       useConfigStore.getState().tagColors,
     );
@@ -193,7 +196,7 @@ export function PreviewScreen() {
       steps.push('（隐藏文章：正在从公开列表移除…）');
       try {
         const { content, sha } = await getFile('library/library.html');
-        const updated = removeFromLibraryHtml(content, category, `${titleEn}.html`);
+        const updated = removeFromLibraryHtml(content, category, `${fileSlug}.html`);
         if (updated !== content) {
           await putFile('library/library.html', updated, {
             sha,
@@ -206,11 +209,11 @@ export function PreviewScreen() {
       }
       try {
         const { content, sha } = await getFile('en/library/library.html');
-        const updated = removeFromLibraryHtml(content, category, `${titleEn}.html`);
+        const updated = removeFromLibraryHtml(content, category, `${fileSlug}.html`);
         if (updated !== content) {
           await putFile('en/library/library.html', updated, {
             sha,
-            message: `Article hidden: ${titleEn} (mobile app)`,
+            message: `Article hidden: ${fileSlug} (mobile app)`,
           });
           steps.push('en/library/library.html 已移除文章条目');
         }
@@ -219,7 +222,7 @@ export function PreviewScreen() {
       }
       try {
         const { content, sha } = await getFile('navigator.html');
-        const updated = removeFromNavigatorHtml(content, category, `${titleEn}.html`);
+        const updated = removeFromNavigatorHtml(content, category, `${fileSlug}.html`);
         if (updated !== content) {
           await putFile('navigator.html', updated, {
             sha,
@@ -233,7 +236,7 @@ export function PreviewScreen() {
       if (form.isNews) {
         const newsSteps = await removeNewsItem({
           title,
-          titleEn,
+          titleEn: fileSlug,
           date: form.createDate,
           kind: newsKind,
           posterPath: posterPath ?? undefined,
@@ -241,13 +244,15 @@ export function PreviewScreen() {
         });
         steps.push(...newsSteps);
       }
+      const bannerRemSteps = await removeLatestArticleBanner(filePath);
+      steps.push(...bannerRemSteps);
       return steps;
     }
 
     // 4. 非隐藏文章：同步 library.html 文章列表（中英文）
     try {
       const { content, sha } = await getFile('library/library.html');
-      const updated = insertIntoLibraryHtml(content, category, `${titleEn}.html`, title);
+      const updated = insertIntoLibraryHtml(content, category, `${fileSlug}.html`, title);
       if (updated !== content) {
         await putFile('library/library.html', updated, {
           sha,
@@ -260,11 +265,11 @@ export function PreviewScreen() {
     }
     try {
       const { content, sha } = await getFile('en/library/library.html');
-      const updated = insertIntoLibraryHtml(content, category, `${titleEn}.html`, titleEn, true);
+      const updated = insertIntoLibraryHtml(content, category, `${fileSlug}.html`, titleEn, true);
       if (updated !== content) {
         await putFile('en/library/library.html', updated, {
           sha,
-          message: `Article list sync: ${titleEn} (mobile app)`,
+          message: `Article list sync: ${fileSlug} (mobile app)`,
         });
         steps.push('en/library/library.html 已同步');
       }
@@ -275,7 +280,7 @@ export function PreviewScreen() {
     // 4b. 导航枢纽同步（navigator.html 只有中文版，链接相对站点根）
     try {
       const { content, sha } = await getFile('navigator.html');
-      const updated = insertIntoNavigatorHtml(content, category, `${titleEn}.html`, title);
+      const updated = insertIntoNavigatorHtml(content, category, `${fileSlug}.html`, title);
       if (updated !== content) {
         await putFile('navigator.html', updated, {
           sha,
@@ -287,11 +292,20 @@ export function PreviewScreen() {
       steps.push('navigator.html 同步失败（可手动添加）');
     }
 
+    // 4c. 同步主页「最新文章」横幅（非隐藏文章均计入）
+    const bannerSteps = await syncLatestArticleBanner({
+      title,
+      titleEn,
+      publishDate: uploadTime,
+      relHref: filePath,
+    });
+    steps.push(...bannerSteps);
+
     // 5. 新闻板块同步（form.isNews 时触发）
     if (form.isNews) {
       const newsSteps = await syncNewsSections({
         title,
-        titleEn,
+        titleEn: fileSlug,
         date: form.createDate,
         publishDate: uploadTime,
         kind: newsKind,
@@ -303,17 +317,27 @@ export function PreviewScreen() {
     return steps;
   };
 
-  /** 词条：上传 knowledge-hall/categories/{分类}/{titleEn}.html + 同步分类页词条列表 */
+  /** 词条：上传 knowledge-hall/categories/{分类}/{fileSlug}.html + 同步分类页词条列表 */
   const uploadKnowledge = async (): Promise<string[]> => {
     if (!generatedHtml) return [];
     const title = form.title.trim();
     const titleEn = form.titleEn.trim();
-    const filePath = `knowledge-hall/categories/${form.knowledgeCategory}/${titleEn}.html`;
+    const fileSlug = toCamelCaseFileSlug(titleEn) || titleEn;
+    const uploadTime = nowFormatted();
+    setField('publishDate', uploadTime);
+    setField('lastModified', uploadTime);
+    const finalHtml = generateKnowledgeEntryHtml({
+      ...form,
+      publishDate: uploadTime,
+      lastModified: uploadTime,
+    });
+    const filePath = `knowledge-hall/categories/${form.knowledgeCategory}/${fileSlug}.html`;
     const steps = await publishKnowledgeEntry({
       title,
       titleEn,
       category: form.knowledgeCategory,
-      html: generatedHtml,
+      html: finalHtml,
+      publishDate: uploadTime,
     });
     setUploadStatus('done', undefined, filePath);
     return steps;
@@ -345,10 +369,16 @@ export function PreviewScreen() {
       return;
     }
 
+    const fileSlug = toCamelCaseFileSlug(titleEn);
+    if (!fileSlug) {
+      Alert.alert('英文标题不合法', '请包含至少一个英文字母或数字，以生成小驼峰文件名。');
+      return;
+    }
+
     if (isKnowledge) {
       runPublish({
         alertTitle: '确认发布知识词条',
-        alertMessage: `分类：${knowledgeCat.label}\n将创建文件：\nknowledge-hall/categories/${form.knowledgeCategory}/${titleEn}.html\n\n并同步更新 ${knowledgeCat.page} 的词条列表。`,
+        alertMessage: `分类：${knowledgeCat.label}\n将创建文件：\nknowledge-hall/categories/${form.knowledgeCategory}/${fileSlug}.html\n\n并同步更新 ${knowledgeCat.page} 的词条列表。`,
         confirmLabel: '发布',
         commitLabel: '发布失败',
         run: uploadKnowledge,
@@ -356,9 +386,9 @@ export function PreviewScreen() {
       return;
     }
 
-    const filePath = `library/${category.dir}/${titleEn}.html`;
+    const filePath = `library/${category.dir}/${fileSlug}.html`;
     const posterPath = form.isNews && newsKind === 'poster' && posterBase64
-      ? `image/poster/${titleEn}.png`
+      ? `image/poster/${fileSlug}.png`
       : null;
     const confirmMsg = form.hidden
       ? `分类：${category.label}（隐藏）\n将创建/更新文件：\n${filePath}\n\n隐藏文章：不显示在 library.html 列表与新闻，仅加入站内搜索数据。`

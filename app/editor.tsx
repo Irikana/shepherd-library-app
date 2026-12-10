@@ -11,7 +11,7 @@
 // 标签页锁定态改挂 ReadOnlyText —— 可自由滑动浏览，但不能编辑
 // 「预览」标签页：把当前编辑结果（含未保存改动）按网站真实样式渲染，先看效果再保存
 // 「新闻」按钮：在编辑处直接查新闻板块收录状态 / 展示或撤下新闻（含海报形态），失败显示原因
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Keyboard,
@@ -31,7 +31,7 @@ import { updateArticleHtml } from '../src/lib/article-parser';
 import { insertIntoLibraryHtml, removeFromLibraryHtml, insertIntoNavigatorHtml, removeFromNavigatorHtml, ARTICLE_CATEGORIES } from '../src/lib/article-sync';
 import type { ArticleCategory } from '../src/lib/article-sync';
 import type { ArticleFormData } from '../src/types';
-import { removeNewsItem, syncNewsSections } from '../src/lib/news-sync';
+import { removeLatestArticleBanner, removeNewsItem, syncLatestArticleBanner, syncNewsSections } from '../src/lib/news-sync';
 import { EditMetaForm } from '../src/components/EditMetaForm';
 import { MarkdownEditor } from '../src/components/MarkdownEditor';
 import { CodeEditor } from '../src/components/CodeEditor';
@@ -39,7 +39,7 @@ import { NewsPublishPanel } from '../src/components/NewsPublishPanel';
 import { PressFX } from '../src/components/PressFX';
 import { HtmlPreview } from '../src/components/HtmlPreview';
 import { buildPreviewHtml, getSiteCss, PREVIEW_BASE_URL } from '../src/lib/site-style';
-import { nowFormatted } from '../src/lib/date-format';
+import { formatDateCN, nowFormatted } from '../src/lib/date-format';
 import { SPACING, useTheme, type Palette } from '../src/theme';
 
 /** 新建文件时允许的根目录（安全白名单，防止写入仓库任意位置） */
@@ -143,6 +143,11 @@ async function syncVisibility(
         fail.push(`新闻板块移除失败：${(e as Error).message}`);
       }
     }
+    const bannerRemSteps = await removeLatestArticleBanner(targetPath);
+    for (const s of bannerRemSteps) {
+      if (s.includes('失败')) fail.push(s);
+      else ok.push(s);
+    }
   } else {
     // hidden OFF：插入到 library.html（中英文）
     const displayTitle = metadata.title;
@@ -200,6 +205,16 @@ async function syncVisibility(
       } catch (e) {
         fail.push(`新闻板块同步失败：${(e as Error).message}`);
       }
+    }
+    const bannerSteps = await syncLatestArticleBanner({
+      title: metadata.title,
+      titleEn,
+      publishDate: metadata.publishDate || metadata.createDate || nowFormatted(),
+      relHref: targetPath,
+    });
+    for (const s of bannerSteps) {
+      if (s.includes('失败')) fail.push(s);
+      else ok.push(s);
     }
   }
   return { ok, fail };
@@ -267,6 +282,7 @@ export default function EditorScreen() {
     pageTitle,
     setPageTitle,
     metadata,
+    setMetadata,
     metadataDirty,
     bodyMarkdown,
     locked,
@@ -288,6 +304,8 @@ export default function EditorScreen() {
   const [cssFailed, setCssFailed] = useState(false);
   /** 新闻板块面板 */
   const [newsVisible, setNewsVisible] = useState(false);
+  const scrollPosRef = useRef<{ body: number; source: number }>({ body: 0, source: 0 });
+  const currentDir = path.includes('/') ? path.split('/').slice(0, -1).join('/') : '';
 
   const newsTarget = isNew ? null : newsTargetOf(path);
   const previewable = !isNew && isHtmlFile(path, content);
@@ -369,17 +387,24 @@ export default function EditorScreen() {
       return;
     }
 
-    // 合并元数据变更到 HTML（如果是文章）
+    // 合并元数据变更到 HTML（如果是文章：保留原始 publishDate，仅刷新 lastModified 最后改动时间）
     let saveContent = content;
     let hiddenChanged = false;
     if (isArticle && metadata) {
       const nowTime = nowFormatted();
-      const updatedMeta = { ...metadata, publishDate: nowTime };
+      const updatedMeta = { ...metadata, lastModified: nowTime };
       saveContent = updateArticleHtml(content, updatedMeta, useConfigStore.getState().tagColors);
       // 检测 hidden 是否真的变了（对比原始内容）
       const wasHidden = originalContent.includes('data-article-hidden="true"');
       hiddenChanged = wasHidden !== metadata.hidden;
       // 同步回 store
+      setContent(saveContent);
+    } else if (!isNew && targetPath.startsWith('knowledge-hall/categories/') && saveContent.includes('kh-entry-meta')) {
+      const modCN = formatDateCN(nowFormatted());
+      saveContent = saveContent.replace(
+        /(<span class="kh-entry-meta-label">最后更新：<\/span>\s*<span class="kh-entry-meta-value"[^>]*>)[\s\S]*?(<\/span>)/,
+        `$1${modCN}$2`,
+      );
       setContent(saveContent);
     }
 
@@ -607,7 +632,11 @@ export default function EditorScreen() {
               value={bodyMarkdown}
               onChangeText={setBodyMarkdown}
               footnotes={metadata?.footnotes ?? []}
+              onChangeFootnotes={metadata ? (fns) => setMetadata('footnotes', fns) : undefined}
               editable={!locked.body}
+              currentDir={currentDir}
+              scrollPosition={scrollPosRef.current.body}
+              onScroll={(y) => { scrollPosRef.current.body = y; }}
             />
           )}
         </View>
@@ -631,6 +660,8 @@ export default function EditorScreen() {
           placeholder="在此编辑文件内容…"
           autoFocus={isNew}
           editable={!locked.source}
+          scrollPosition={scrollPosRef.current.source}
+          onScroll={(y) => { scrollPosRef.current.source = y; }}
         />
       )}
 

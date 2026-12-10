@@ -4,12 +4,16 @@
 import { getFile, putFile } from './github-client';
 import type { KnowledgeCategory } from '../types';
 import { KNOWLEDGE_CATEGORIES } from '../templates/knowledge-entry';
+import { toCamelCaseFileSlug } from './path-codec';
+import { syncLatestArticleBanner } from './news-sync';
+import { nowFormatted } from './date-format';
 
 export interface KnowledgeSyncOptions {
   title: string;
   titleEn: string;
   category: KnowledgeCategory;
   html: string;
+  publishDate?: string;
 }
 
 /** 分类页的仓库路径 */
@@ -81,15 +85,17 @@ function insertIntoCategoryPage(
  */
 export async function publishKnowledgeEntry(opts: KnowledgeSyncOptions): Promise<string[]> {
   const steps: string[] = [];
-  const { title, titleEn, category, html } = opts;
+  const { title, titleEn, category, html, publishDate } = opts;
+  const fileSlug = toCamelCaseFileSlug(titleEn) || titleEn;
+  const relPath = entryPath(category, fileSlug);
   const pagePath = categoryPagePath(category);
 
   // 1. 上传词条页
   try {
-    await putFile(entryPath(category, titleEn), html, {
+    await putFile(relPath, html, {
       message: `新增知识词条：${title}（移动端 App）`,
     });
-    steps.push(`词条已上传：knowledge-hall/categories/${category}/${titleEn}.html`);
+    steps.push(`词条已上传：${relPath}`);
   } catch (e) {
     steps.push(`词条上传失败：${(e as Error).message}`);
     return steps;
@@ -98,7 +104,7 @@ export async function publishKnowledgeEntry(opts: KnowledgeSyncOptions): Promise
   // 2. 更新分类页列表
   try {
     const { content, sha } = await getFile(pagePath);
-    const updated = insertIntoCategoryPage(content, category, title, titleEn);
+    const updated = insertIntoCategoryPage(content, category, title, fileSlug);
     if (updated !== content) {
       await putFile(pagePath, updated, {
         sha,
@@ -111,6 +117,15 @@ export async function publishKnowledgeEntry(opts: KnowledgeSyncOptions): Promise
   } catch (e) {
     steps.push(`分类页列表更新失败：${(e as Error).message}（可稍后手动添加）`);
   }
+
+  // 3. 同步主页「最新文章」横幅（知识词条也计入）
+  const bannerSteps = await syncLatestArticleBanner({
+    title,
+    titleEn,
+    publishDate: publishDate || nowFormatted(),
+    relHref: relPath,
+  });
+  steps.push(...bannerSteps);
 
   return steps;
 }

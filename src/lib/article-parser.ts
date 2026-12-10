@@ -60,6 +60,10 @@ export function parseArticleMetadata(html: string, filePath: string): ArticleFor
   const pubDateMatch = html.match(/发布日期：<\/span>\s*<span class="article-meta-value">([\s\S]*?)<\/span>/);
   const publishDate = pubDateMatch ? normalizeDateToMinute(extractText(pubDateMatch[1])) : createDate;
 
+  // 最后改动时间
+  const modDateMatch = html.match(/(?:最后改动|最后更新)：<\/span>\s*<span class="article-meta-value"[^>]*>([\s\S]*?)<\/span>/);
+  const lastModified = modDateMatch ? normalizeDateToMinute(extractText(modDateMatch[1])) : publishDate;
+
   // 文章性质
   const typeMatch = html.match(/<span class="article-type-badge[^"]*">([\s\S]*?)<\/span>/);
   const articleType = (typeMatch ? extractText(typeMatch[1]) : '信息文章') as ArticleType;
@@ -128,6 +132,7 @@ export function parseArticleMetadata(html: string, filePath: string): ArticleFor
     author,
     createDate,
     publishDate,
+    lastModified,
     articleType,
     tags,
     recordingDuration,
@@ -156,6 +161,7 @@ function renderTypeBadge(articleType: string): string {
 function buildMetaSection(form: ArticleFormData, tagColors: TagColorMap = {}): string {
   const createDateCN = formatDateCN(form.createDate);
   const publishDateCN = formatDateCN(form.publishDate || form.createDate || nowFormatted());
+  const lastModifiedCN = formatDateCN(form.lastModified || form.publishDate || form.createDate || nowFormatted());
   const metaItems: string[] = [
     `      <div class="article-meta-item">
           <span class="article-meta-label">作者：</span>
@@ -168,6 +174,10 @@ function buildMetaSection(form: ArticleFormData, tagColors: TagColorMap = {}): s
     `      <div class="article-meta-item">
           <span class="article-meta-label">发布日期：</span>
           <span class="article-meta-value">${publishDateCN}</span>
+        </div>`,
+    `      <div class="article-meta-item">
+          <span class="article-meta-label">最后改动：</span>
+          <span class="article-meta-value" data-last-modified="true">${lastModifiedCN}</span>
         </div>`,
     `      <div class="article-meta-item">
           <span class="article-meta-label">文章性质：</span>

@@ -10,6 +10,7 @@ import { TagChips } from './TagChips';
 import { DatePickerModal } from './DatePickerModal';
 import { TimePickerModal } from './TimePickerModal';
 import { KNOWLEDGE_CATEGORIES } from '../templates/knowledge-entry';
+import { toCamelCaseFileSlug } from '../lib/path-codec';
 import type { ArticleType, KnowledgeCategory } from '../types';
 
 /** 文章性质（区别于文章分类：library/ 下每个子目录是一个分类） */
@@ -97,16 +98,20 @@ export function MetaForm({ extra, scrollPosition, onScroll }: MetaFormProps) {
         style={s.input}
         value={form.titleEn}
         onChangeText={(v) => setField('titleEn', v)}
-        placeholder={isKnowledge ? '英文标题，将作为文件名（如 inverse-method）' : '英文标题，将作为文件名（如 a-new-article）'}
+        placeholder={isKnowledge ? '英文标题（自动转为小驼峰文件名，如 inverseMethod）' : '英文标题（自动转为小驼峰文件名，如 aNewArticle）'}
         placeholderTextColor={colors.textLight}
         autoCapitalize="none"
         autoCorrect={false}
         editable={!lockedMeta}
       />
       <Text style={s.hint}>
-        {isKnowledge
-          ? '英文标题将作为词条页文件名（knowledge-hall/categories/{分类}/{英文标题}.html）'
-          : '英文标题将作为文件名，兼容性更好；中文标题用于页面显示'}
+        {(() => {
+          const slug = toCamelCaseFileSlug(form.titleEn);
+          const preview = slug ? `实际文件名：${slug}.html；` : '';
+          return isKnowledge
+            ? `${preview}英文标题将自动转为小驼峰文件名（knowledge-hall/categories/{分类}/${slug || 'xxx'}.html）`
+            : `${preview}英文标题将自动转为小驼峰文件名（不含空格与特殊符号），中文标题用于页面显示`;
+        })()}
       </Text>
 
       {/* 词条信息块（entryType==='knowledge'） */}

@@ -1,11 +1,11 @@
 // 只读浏览视图：锁定（不可编辑）状态下替代输入框使用。
 // 需求背景：正文与源码标签页锁定后，Android 上 editable=false 的 TextInput 自身不再响应滚动，
 // 用户既滑不动也看不了全文。此处用 ScrollView + 分段 Text 实现「可滑动浏览、绝对不可编辑」。
-// 分段原因：整篇超长文本（站点文章源码可达数千行）放进单个 Text 会生成超高原生视图，
-// 在 Android 上受纹理尺寸限制可能被裁切；按行分块后每块高度可控，滚动稳定。
-import React, { useMemo } from 'react';
+// 任务 6：透传 scrollPosition 与 onScroll，使锁定前后与解锁前后的浏览位置无缝跟进。
+import React, { useMemo, useRef } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { FONT, SPACING, useTheme, type Palette } from '../theme';
+import { countAuthorWords } from '../lib/word-count';
 
 /** 每个 Text 块最多承载的行数（按行高约 21px 计，单块约 2900px，远离纹理上限） */
 const LINES_PER_CHUNK = 140;
@@ -15,10 +15,18 @@ const MAX_LINE_CHARS = 400;
 
 export interface ReadOnlyTextProps {
   text: string;
+  /** 脚注数组（用于统计作者实写总字数） */
+  footnotes?: string[];
   /** 等宽（源码）还是正文字体 */
   mono?: boolean;
   /** 顶部提示（如「已锁定：可滑动浏览，不可编辑」） */
   hint?: string;
+  /** 外部传入的当前滚动偏移（像素），挂载或内容就绪时恢复到此位置 */
+  scrollPosition?: number;
+  /** 滚动时同步回父级，保证解锁后位置继续跟进 */
+  onScroll?: (y: number) => void;
+  /** 是否按正文口径统计字数（默认 false 用于源码，true 用于 Markdown 正文） */
+  countAsProse?: boolean;
 }
 
 function splitChunks(text: string): string[] {
@@ -40,10 +48,34 @@ function splitChunks(text: string): string[] {
   return chunks.length ? chunks : [''];
 }
 
-export function ReadOnlyText({ text, mono = false, hint }: ReadOnlyTextProps) {
+export function ReadOnlyText({
+  text,
+  footnotes = [],
+  mono = false,
+  hint,
+  scrollPosition = 0,
+  onScroll,
+  countAsProse = false,
+}: ReadOnlyTextProps) {
   const { colors } = useTheme();
   const s = createStyles(colors);
   const chunks = useMemo(() => splitChunks(text), [text]);
+  const scrollRef = useRef<ScrollView>(null);
+  const restoredRef = useRef(false);
+
+  const restoreScroll = () => {
+    if (!restoredRef.current && scrollPosition > 0) {
+      restoredRef.current = true;
+      requestAnimationFrame(() => {
+        scrollRef.current?.scrollTo({ y: scrollPosition, animated: false });
+      });
+    }
+  };
+
+  const wordStats = useMemo(
+    () => (countAsProse ? countAuthorWords(text, footnotes) : null),
+    [countAsProse, text, footnotes],
+  );
 
   return (
     <View style={s.container}>
@@ -53,9 +85,14 @@ export function ReadOnlyText({ text, mono = false, hint }: ReadOnlyTextProps) {
         </View>
       ) : null}
       <ScrollView
+        ref={scrollRef}
         style={s.scroll}
         contentContainerStyle={s.scrollContent}
         keyboardShouldPersistTaps="handled"
+        onLayout={restoreScroll}
+        onContentSizeChange={restoreScroll}
+        scrollEventThrottle={32}
+        onScroll={(e) => onScroll?.(e.nativeEvent.contentOffset.y)}
       >
         {chunks.map((chunk, i) => (
           <Text key={i} style={[s.text, mono ? s.mono : s.prose]} selectable>
@@ -63,7 +100,11 @@ export function ReadOnlyText({ text, mono = false, hint }: ReadOnlyTextProps) {
           </Text>
         ))}
       </ScrollView>
-      <Text style={s.counter}>{text.length} 字</Text>
+      <Text style={s.counter}>
+        {wordStats
+          ? `正文 ${wordStats.bodyChars} 字${wordStats.footnoteChars ? ` · 脚注 ${wordStats.footnoteChars} 字 · 共 ${wordStats.totalChars} 字` : ''}`
+          : `${text.length} 字符`}
+      </Text>
     </View>
   );
 }

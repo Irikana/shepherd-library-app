@@ -139,3 +139,78 @@ function parseCNDateToISO(cn: string): string | null {
   }
   return `${y}-${mon}-${d}`;
 }
+
+// ── 主页「最新文章」横幅（位于 .news-featured 之上，展示最新 1 篇非隐藏文章/词条） ──
+
+export interface LatestArticleBannerData {
+  title: string;
+  publishDate: string;
+  href: string;
+}
+
+const LATEST_BANNER_REGEX = /<a\b[^>]*id="news-latest-article"[^>]*>[\s\S]*?<\/a>/;
+
+/** 生成「最新文章」横幅片段 */
+export function generateLatestArticleBanner(data: LatestArticleBannerData, english = false): string {
+  const badge = english ? 'Latest Article' : '最新文章';
+  const safeTitle = (data.title || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const dateDisplay = formatDateCN(data.publishDate);
+  return `<a href="${data.href}" target="_blank" rel="noopener noreferrer" class="news-latest-article-banner" id="news-latest-article" data-publish-date="${data.publishDate}">
+            <span class="news-latest-badge">${badge}</span>
+            <span class="news-latest-title">${safeTitle}</span>
+            <span class="news-latest-date">${dateDisplay}</span>
+          </a>`;
+}
+
+/**
+ * 更新 index.html / en/index.html 的「最新文章」横幅：
+ * - 已存在 #news-latest-article 且发布时间不早于现有条目（或同一篇文章更新）时替换
+ * - 尚未存在横幅时插入到 `<div class="news-featured">` 之前
+ */
+export function upsertLatestArticleBanner(
+  indexHtml: string,
+  data: LatestArticleBannerData,
+  english = false,
+): string {
+  const existing = indexHtml.match(LATEST_BANNER_REGEX);
+  const banner = generateLatestArticleBanner(data, english);
+  if (existing) {
+    const oldHref = existing[0].match(/href="([^"]+)"/)?.[1] ?? '';
+    const oldPub = existing[0].match(/data-publish-date="([^"]+)"/)?.[1] ?? '';
+    const isNewerOrSame =
+      oldHref === data.href ||
+      dateToTimestamp(data.publishDate) >= dateToTimestamp(oldPub);
+    if (!isNewerOrSame) return indexHtml;
+    return indexHtml.replace(LATEST_BANNER_REGEX, banner);
+  }
+  const marker = '<div class="news-featured">';
+  const idx = indexHtml.indexOf(marker);
+  if (idx < 0) return indexHtml;
+  return indexHtml.slice(0, idx) + banner + '\n          ' + indexHtml.slice(idx);
+}
+
+/**
+ * 当文章被设为隐藏时，如果主页「最新文章」横幅正指向它：
+ * 回退替换为 #news-text-list 中的最新一条新闻（或直接移除横幅，避免指向隐藏文章）
+ */
+export function removeLatestArticleBannerIfMatches(
+  indexHtml: string,
+  targetHref: string,
+  english = false,
+): string {
+  const existing = indexHtml.match(LATEST_BANNER_REGEX);
+  if (!existing) return indexHtml;
+  if (!existing[0].includes(`href="${targetHref}"`)) return indexHtml;
+  const fallbackCards = parseTextCards(indexHtml).filter((c) => c.href !== targetHref);
+  if (fallbackCards.length > 0) {
+    const top = fallbackCards[0];
+    return indexHtml.replace(
+      LATEST_BANNER_REGEX,
+      generateLatestArticleBanner(
+        { title: top.title, publishDate: top.publishDate || top.date, href: top.href },
+        english,
+      ),
+    );
+  }
+  return indexHtml.replace(new RegExp(`\\n?\\s*${LATEST_BANNER_REGEX.source}`), '');
+}

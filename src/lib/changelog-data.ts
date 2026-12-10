@@ -1917,5 +1917,87 @@ export const CHANGELOG_DATA: ChangelogEntry[] = [
         "text": "tag `v0.0.22`。"
       }
     ]
+  },
+  {
+    "key": "0.0.23",
+    "title": "0.0.23（2026-12-10）",
+    "blocks": [
+      {
+        "kind": "version",
+        "text": "0.0.23（2026-12-10）"
+      },
+      {
+        "kind": "section",
+        "text": "新增与改进"
+      },
+      {
+        "kind": "bullet",
+        "text": "**小驼峰文件名规范融入发布流程**："
+      },
+      {
+        "kind": "bullet",
+        "text": "新增 `toCamelCaseFileSlug`（`src/lib/path-codec.ts`），撰写页与知识词条页的英文标题在上传时自动转为小驼峰文件名（去除空格、撇号与特殊符号），并在元数据表单实时预览实际文件名。"
+      },
+      {
+        "kind": "bullet",
+        "text": "**主页「最新文章」横幅与最后改动时间戳**："
+      },
+      {
+        "kind": "bullet",
+        "text": "发布非隐藏文章与知识词条时同步更新中英文主页的「最新文章」横幅（隐藏时自动撤下或回退）。"
+      },
+      {
+        "kind": "bullet",
+        "text": "文章模板与编辑回写逻辑新增 `lastModified`（「最后改动：」）字段，保存已有文章时保留原始「发布日期」仅刷新「最后改动」，知识词条同步更新「最后更新」时间。"
+      },
+      {
+        "kind": "bullet",
+        "text": "**方案 A 块级交互编辑器与精确字数统计**："
+      },
+      {
+        "kind": "bullet",
+        "text": "`MarkdownEditor` 默认启用「块编辑」模式（并支持一键切换「纯文本」）：蓝框、灰引、红警、Callout、折叠块、图片、代码块、分割线均以独立图形化卡片呈现，支持上下移动排序与删除。"
+      },
+      {
+        "kind": "bullet",
+        "text": "正文中的 `[^n]` 脚注以可交互胶囊展示，点击即可就地弹窗编辑内容，删除任意脚注自动清理标记并动态顺延重排后续编号；移动块顺序时同步按正文出现顺序整理脚注编号。"
+      },
+      {
+        "kind": "bullet",
+        "text": "新增 `countAuthorWords`（`src/lib/word-count.ts`），自动剔除 HTML/Markdown 语法外壳、未修改默认占位符与 `[^n]` 标记，真实统计正文与功能块/脚注内手写文字数。"
+      },
+      {
+        "kind": "bullet",
+        "text": "**仓库资产与图片索引选择器**："
+      },
+      {
+        "kind": "bullet",
+        "text": "新增 `AssetPickerModal`，可在正文编辑框直接浏览仓库 `image/`、`library/`、`knowledge-hall/` 目录或上传本地新图，自动计算相对路径并支持预设/自定义图片宽度调整后插入。"
+      },
+      {
+        "kind": "section",
+        "text": "缺陷修复"
+      },
+      {
+        "kind": "bullet",
+        "text": "**锁定正文后滚动位置跟进**："
+      },
+      {
+        "kind": "bullet",
+        "text": "打通 `MarkdownEditor`（块编辑/纯文本）、`CodeEditor` 与 `ReadOnlyText` 之间的滚动偏移双向同步，在锁定态浏览滑动后解锁，编辑视图自动跟进到当前浏览位置。"
+      },
+      {
+        "kind": "section",
+        "text": "版本与构建"
+      },
+      {
+        "kind": "bullet",
+        "text": "版本号 `0.0.22` → `0.0.23`（`package.json` / `app.json` / `CHANGELOG-0.0.23.md` 三处同步），执行 `node scripts/gen-changelog.js` 重新生成内置更新日志数据。"
+      },
+      {
+        "kind": "bullet",
+        "text": "tag `v0.0.23`。"
+      }
+    ]
   }
 ];

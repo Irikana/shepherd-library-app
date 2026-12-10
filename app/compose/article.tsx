@@ -17,6 +17,7 @@ import {
   parseRelatedEntries,
 } from '../../src/templates/knowledge-entry';
 import { validateArticleHtml } from '../../src/templates/validators';
+import { toCamelCaseFileSlug } from '../../src/lib/path-codec';
 import { SPACING, useTheme, type Palette } from '../../src/theme';
 import type { ArticleFormData, EntryType } from '../../src/types';
 
@@ -249,6 +250,10 @@ export function ComposeScreen({ entryType }: { entryType?: EntryType }) {
       Alert.alert('英文标题不合法', '英文标题将作为文件名，不能包含 / \\ : * ? " < > | 等字符或 ..');
       return;
     }
+    if (!toCamelCaseFileSlug(titleEn)) {
+      Alert.alert('英文标题需包含英文字母或数字', '文件名将自动转为小驼峰英文格式（如 updatePlanOfTheLibrary.html）。');
+      return;
+    }
     if (!form.bodyMarkdown.trim()) {
       Alert.alert(
         '正文不能为空',
@@ -363,8 +368,14 @@ export function ComposeScreen({ entryType }: { entryType?: EntryType }) {
               value={form.bodyMarkdown}
               onChangeText={(t) => setField('bodyMarkdown', t)}
               footnotes={form.footnotes}
+              onChangeFootnotes={(fns) => setField('footnotes', fns)}
               entryType={form.entryType}
               editable={!locked.body}
+              currentDir={
+                isKnowledge
+                  ? `knowledge-hall/categories/${form.knowledgeCategory}`
+                  : `library/${(categories.find((c) => c.key === form.category) ?? categories[0]).dir}`
+              }
               scrollPosition={scrollPositions.body}
               onScroll={(y) => setScrollPosition('body', y)}
             />

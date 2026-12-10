@@ -405,6 +405,7 @@ export function generateKnowledgeEntryHtml(data: ArticleFormData): string {
   const aliasesSafe = escapeHtml(data.aliases || '');
   const authorSafe = escapeHtml(data.author || '薛柯道');
   const dateCN = formatDateCN(data.createDate);
+  const lastModCN = formatDateCN(data.lastModified || data.publishDate || data.createDate);
   // 词条上传到 knowledge-hall/categories/{分类}/{文件}.html，回站点根目录需上溯三级。
   const rootPrefix = '../../../';
 
@@ -524,7 +525,7 @@ ${ENTRY_PAGE_CSS}
     </span>
     <span class="kh-entry-meta-item">
       <span class="kh-entry-meta-label">最后更新：</span>
-      <span class="kh-entry-meta-value">${dateCN}</span>
+      <span class="kh-entry-meta-value" data-last-modified="true">${lastModCN}</span>
     </span>
   </div>
 

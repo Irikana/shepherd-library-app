@@ -120,6 +120,7 @@ MathJax = {
 export function generateArticleHtml(data: ArticleFormData, categoryDir = 'paper', tagColors: TagColorMap = {}): string {
   const createDateCN = formatDateCN(data.createDate);
   const publishDateCN = formatDateCN(data.publishDate || data.createDate || nowFormatted());
+  const lastModifiedCN = formatDateCN(data.lastModified || data.publishDate || data.createDate || nowFormatted());
   const titleSafe = escapeHtml(data.title);
 
   // 相对路径前缀：
@@ -174,6 +175,10 @@ export function generateArticleHtml(data: ArticleFormData, categoryDir = 'paper'
     `      <div class="article-meta-item">
           <span class="article-meta-label">发布日期：</span>
           <span class="article-meta-value">${publishDateCN}</span>
+        </div>`,
+    `      <div class="article-meta-item">
+          <span class="article-meta-label">最后改动：</span>
+          <span class="article-meta-value" data-last-modified="true">${lastModifiedCN}</span>
         </div>`,
     `      <div class="article-meta-item">
           <span class="article-meta-label">文章性质：</span>
