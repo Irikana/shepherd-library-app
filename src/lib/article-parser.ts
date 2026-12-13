@@ -4,6 +4,7 @@ import { renderTags } from '../templates/article';
 import { normalizeDateToMinute, formatDateCN, nowFormatted } from './date-format';
 import type { TagColorMap } from './tag-colors';
 import { renderMarkdownBody } from './markdown-renderer';
+import { sanitizeArticleId, stripArticleIdFromSlug } from './article-id';
 
 /** 判断 HTML 是否为 App 生成的文章页（class token 匹配，兼容 class="section-padding page-title-main" 多类名） */
 function hasClassToken(html: string, token: string): boolean {
@@ -124,15 +125,21 @@ export function parseArticleMetadata(html: string, filePath: string): ArticleFor
   // 隐藏状态：从 data-article-hidden 属性读取（编辑已有文章时使用）
   const hidden = html.includes('data-article-hidden="true"');
 
-  // 英文标题：从文件名提取
+  // 文章标识符：从 data-article-id 读取；若存在则从文件名尾部剥离 -{id} 还原干净英文标题
+  const idMatch = html.match(/data-article-id="([^"]*)"/);
+  const articleId = sanitizeArticleId(idMatch?.[1] || '');
+
+  // 英文标题：从文件名提取（去掉末尾 -{articleId} 与扩展名）
   const fileName = filePath.split('/').pop() || '';
-  const titleEn = fileName.replace(/\.html?$/, '');
+  const rawSlug = fileName.replace(/\.html?$/, '');
+  const titleEn = stripArticleIdFromSlug(rawSlug, articleId);
 
   return {
     // 编辑器解析的是 library/ 下的文章页；知识词条页不走本解析器
     entryType: 'article',
     title,
     titleEn,
+    articleId,
     author,
     createDate,
     publishDate,
@@ -366,6 +373,22 @@ export function updateArticleHtml(html: string, form: ArticleFormData, tagColors
       `<div class="article-meta">\n      <div class="article-meta-item" style="display:none" data-article-prelaunch="true" data-prelaunch-category="${escapeHtml(form.category || 'normal')}" data-prelaunch-news="${form.isNews ? 'true' : 'false'}">
           <span class="article-meta-label">预上线状态：</span>
           <span class="article-meta-value">预览上线中</span>
+        </div>`,
+    );
+  }
+
+  // 9. 同步 articleId 标记（方案 1：仅更新或保留已存在标识符，不改动线上文章既定 URL）
+  result = result.replace(
+    /\n\s*<div class="article-meta-item" style="display:none" data-article-id="[^"]*">[\s\S]*?<\/div>/g,
+    '',
+  );
+  const cleanArticleId = sanitizeArticleId(form.articleId || '');
+  if (cleanArticleId) {
+    result = result.replace(
+      '<div class="article-meta">',
+      `<div class="article-meta">\n      <div class="article-meta-item" style="display:none" data-article-id="${escapeHtml(cleanArticleId)}">
+          <span class="article-meta-label">文章标识符：</span>
+          <span class="article-meta-value">${escapeHtml(cleanArticleId)}</span>
         </div>`,
     );
   }

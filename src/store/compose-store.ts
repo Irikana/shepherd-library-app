@@ -18,6 +18,7 @@ export const defaultForm: ArticleFormData = {
   entryType: 'article',
   title: '',
   titleEn: '',
+  articleId: '',
   author: '薛柯道',
   createDate: nowFormatted(),
   publishDate: nowFormatted(),

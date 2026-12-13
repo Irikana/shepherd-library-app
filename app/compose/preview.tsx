@@ -27,6 +27,7 @@ import { generateKnowledgeEntryHtml, KNOWLEDGE_CATEGORIES } from '../../src/temp
 import { generateArticleHtml } from '../../src/templates/article';
 import { nowFormatted } from '../../src/lib/date-format';
 import { toCamelCaseFileSlug } from '../../src/lib/path-codec';
+import { buildArticleFileSlug, generateArticleId, sanitizeArticleId } from '../../src/lib/article-id';
 import { publishKnowledgeEntry } from '../../src/lib/knowledge-sync';
 import {
   buildSearchKeywords,
@@ -158,7 +159,13 @@ export function PreviewScreen() {
 
     const title = form.title.trim();
     const titleEn = form.titleEn.trim();
-    const fileSlug = toCamelCaseFileSlug(titleEn) || titleEn;
+    const effectiveArticleId =
+      sanitizeArticleId(form.articleId || '') ||
+      generateArticleId({ date: form.createDate, title, titleEn, bodyMarkdown: form.bodyMarkdown });
+    if (effectiveArticleId !== form.articleId) {
+      setField('articleId', effectiveArticleId);
+    }
+    const fileSlug = buildArticleFileSlug(titleEn, effectiveArticleId);
     const steps: string[] = [];
     const filePath = `library/${category.dir}/${fileSlug}.html`;
     const posterPath = form.isNews && newsKind === 'poster' && posterBase64
@@ -179,7 +186,7 @@ export function PreviewScreen() {
     setField('publishDate', uploadTime);
     setField('lastModified', uploadTime);
     const finalHtml = generateArticleHtml(
-      { ...form, publishDate: uploadTime, lastModified: uploadTime },
+      { ...form, articleId: effectiveArticleId, publishDate: uploadTime, lastModified: uploadTime },
       category.dir,
       useConfigStore.getState().tagColors,
     );

@@ -11,6 +11,7 @@ import { DatePickerModal } from './DatePickerModal';
 import { TimePickerModal } from './TimePickerModal';
 import { KNOWLEDGE_CATEGORIES } from '../templates/knowledge-entry';
 import { toCamelCaseFileSlug } from '../lib/path-codec';
+import { buildArticleFileSlug, generateArticleId, sanitizeArticleId } from '../lib/article-id';
 import { useKeyboardFocusController } from '../lib/keyboard-focus';
 import type { ArticleType, KnowledgeCategory } from '../types';
 
@@ -120,13 +121,56 @@ export function MetaForm({ extra, scrollPosition, onScroll }: MetaFormProps) {
       />
       <Text style={s.hint}>
         {(() => {
-          const slug = toCamelCaseFileSlug(form.titleEn);
-          const preview = slug ? `实际文件名：${slug}.html；` : '';
+          const previewSlug = isKnowledge
+            ? toCamelCaseFileSlug(form.titleEn)
+            : buildArticleFileSlug(form.titleEn, form.articleId);
+          const preview = previewSlug ? `实际文件名：${previewSlug}.html；` : '';
           return isKnowledge
-            ? `${preview}英文标题将自动转为小驼峰文件名（knowledge-hall/categories/{分类}/${slug || 'xxx'}.html）`
-            : `${preview}英文标题将自动转为小驼峰文件名（不含空格与特殊符号），中文标题用于页面显示`;
+            ? `${preview}英文标题将自动转为小驼峰文件名（knowledge-hall/categories/{分类}/${previewSlug || 'xxx'}.html）`
+            : `${preview}同方向重名文章可通过下方标识符后缀自动区分，避免互相覆盖`;
         })()}
       </Text>
+
+      {/* 文章标识符（仅文章：方案 1 {slug}-{id}.html，首次生成即锁定） */}
+      {!isKnowledge && (
+        <>
+          <Text style={s.label}>文章标识符（防重名后缀，可选手动修改）</Text>
+          <View style={s.inputRow}>
+            <TextInput
+              style={[s.input, s.inputFlex]}
+              value={form.articleId || ''}
+              onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
+              onFocus={(e) => kbFocus.notifyInputFocus({ node: e.target as unknown as TextInput })}
+              onChangeText={(v) => setField('articleId', sanitizeArticleId(v))}
+              placeholder="留空将在预览时自动按日期+标题+首字生成（仅小写字母与数字）"
+              placeholderTextColor={colors.textLight}
+              autoCapitalize="none"
+              autoCorrect={false}
+              editable={!lockedMeta}
+            />
+            <Pressable
+              style={[s.sideBtn, lockedMeta && s.btnDisabled]}
+              onPress={() => {
+                const next = generateArticleId({
+                  date: form.createDate,
+                  title: form.title,
+                  titleEn: form.titleEn,
+                  bodyMarkdown: form.bodyMarkdown,
+                  // 已有标识符时点「换一个」附带时间戳扰动，彻底避免同日同标题碰撞
+                  salt: form.articleId ? `${Date.now().toString(36)}` : '',
+                });
+                setField('articleId', next);
+              }}
+              disabled={lockedMeta}
+            >
+              <Text style={s.sideBtnText}>{form.articleId ? '换一个' : '立即生成'}</Text>
+            </Pressable>
+          </View>
+          <Text style={s.hint}>
+            采用 6 位年月日 + FNV-1a Base36 短指纹（全小写英文与数字）。生成后自动锁定，后续修改正文不会改变链接。
+          </Text>
+        </>
+      )}
 
       {/* 词条信息块（entryType==='knowledge'） */}
       {isKnowledge && (

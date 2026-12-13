@@ -40,6 +40,8 @@ export interface ArticleFormData {
   title: string;
   /** 英文标题：作为文件名使用（兼容性更好） */
   titleEn: string;
+  /** 文章唯一标识符（[0-9a-z]，首次生成后固定，按 {slug}-{articleId}.html 区分同标题文章） */
+  articleId?: string;
   author: string;
   createDate: string; // YYYY/MM/DD/HH/mm
   publishDate?: string; // YYYY/MM/DD/HH/mm（与创建日期同级，自动获取最后编辑时间，上传时记录最终时间）

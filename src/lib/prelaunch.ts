@@ -22,7 +22,7 @@ import { htmlToMarkdown } from './html-to-markdown';
 import { removeLatestArticleBanner, removeNewsItem, syncLatestArticleBanner, syncNewsSections } from './news-sync';
 import { generateArticleHtml } from '../templates/article';
 import { nowFormatted } from './date-format';
-import { toCamelCaseFileSlug } from './path-codec';
+import { buildArticleFileSlug, generateArticleId, sanitizeArticleId } from './article-id';
 import { useDraftsStore } from '../store/drafts-store';
 import { usePrelaunchStore, type PrelaunchRemoteItem } from '../store/prelaunch-store';
 import type { TagColorMap } from './tag-colors';
@@ -164,7 +164,10 @@ export async function uploadArticleToPrelaunch(opts: {
   const { form, tagColors, existingSourcePath } = opts;
   const title = form.title.trim();
   const titleEn = form.titleEn.trim();
-  const fileSlug = toCamelCaseFileSlug(titleEn) || titleEn;
+  const effectiveArticleId =
+    sanitizeArticleId(form.articleId || '') ||
+    generateArticleId({ date: form.createDate, title, titleEn, bodyMarkdown: form.bodyMarkdown });
+  const fileSlug = buildArticleFileSlug(titleEn, effectiveArticleId);
   const fileName = `${fileSlug}.html`;
   const filePath = `${PRELAUNCH_DIR}/${fileName}`;
   const nowTime = nowFormatted();
@@ -172,6 +175,7 @@ export async function uploadArticleToPrelaunch(opts: {
 
   const finalForm: ArticleFormData = {
     ...form,
+    articleId: effectiveArticleId,
     prelaunch: true,
     hidden: false,
     publishDate: form.publishDate || nowTime,

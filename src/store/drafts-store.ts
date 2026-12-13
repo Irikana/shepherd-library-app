@@ -19,6 +19,7 @@ export function articleFormEdited(form: ArticleFormData): boolean {
   if (
     form.title?.trim() ||
     form.titleEn?.trim() ||
+    form.articleId?.trim() ||
     form.bodyMarkdown?.trim() ||
     form.footerNote?.trim() ||
     form.recordingDuration?.trim() ||

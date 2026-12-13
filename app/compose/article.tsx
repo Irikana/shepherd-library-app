@@ -18,6 +18,7 @@ import {
 } from '../../src/templates/knowledge-entry';
 import { validateArticleHtml } from '../../src/templates/validators';
 import { toCamelCaseFileSlug } from '../../src/lib/path-codec';
+import { generateArticleId, sanitizeArticleId } from '../../src/lib/article-id';
 import { SPACING, useTheme, type Palette } from '../../src/theme';
 import type { ArticleFormData, EntryType } from '../../src/types';
 
@@ -294,10 +295,27 @@ export function ComposeScreen({ entryType }: { entryType?: EntryType }) {
       Alert.alert('请选择海报图片', '海报新闻需要一张海报图片。');
       return;
     }
+    // 自动补充文章标识符（方案 1：仅文章且当前为空时首次生成并锁定写入表单）
+    let effectiveForm = form;
+    const existingId = sanitizeArticleId(form.articleId || '');
+    if (!existingId) {
+      const nextId = generateArticleId({
+        date: form.createDate,
+        title,
+        titleEn,
+        bodyMarkdown: form.bodyMarkdown,
+      });
+      setField('articleId', nextId);
+      effectiveForm = { ...form, articleId: nextId };
+    } else if (existingId !== form.articleId) {
+      setField('articleId', existingId);
+      effectiveForm = { ...form, articleId: existingId };
+    }
+
     // 按所选分类目录生成（预览上线固定生成到 library/prelaunch/，其余按所选分类目录调整相对前缀）
     const category = categories.find((c) => c.key === form.category) ?? categories[0];
-    const targetDir = form.prelaunch ? 'prelaunch' : category.dir;
-    const html = generateArticleHtml(form, targetDir, useConfigStore.getState().tagColors);
+    const targetDir = effectiveForm.prelaunch ? 'prelaunch' : category.dir;
+    const html = generateArticleHtml(effectiveForm, targetDir, useConfigStore.getState().tagColors);
     // 存起来的是「要上传到仓库的规范 HTML」；网站样式只在预览渲染时套上（见 preview.tsx），
     // 否则上传的页面会带着一整份内联 style.css，站点换主题/配色时页面不会跟随
     const result = validateArticleHtml(html);

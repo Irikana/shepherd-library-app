@@ -6,6 +6,7 @@ import { tagInlineStyleCss, type TagColorMap } from '../lib/tag-colors';
 import { siteHeadExtras } from './site-assets';
 import { formatDateCN, nowFormatted } from '../lib/date-format';
 import { renderMarkdownBody } from '../lib/markdown-renderer';
+import { sanitizeArticleId } from '../lib/article-id';
 
 export { formatDateCN };
 
@@ -163,6 +164,15 @@ export function generateArticleHtml(data: ArticleFormData, categoryDir = 'paper'
           </span>
         </div>`,
   ];
+
+  // articleId 标记（用于以 {slug}-{id}.html 区分同标题文章，供解析与编辑无损读取）
+  const cleanArticleId = sanitizeArticleId(data.articleId || '');
+  if (cleanArticleId) {
+    metaItems.push(`      <div class="article-meta-item" style="display:none" data-article-id="${escapeHtml(cleanArticleId)}">
+          <span class="article-meta-label">文章标识符：</span>
+          <span class="article-meta-value">${escapeHtml(cleanArticleId)}</span>
+        </div>`);
+  }
 
   // hidden 标记（供编辑时读取，不展示给用户）
   if (data.hidden) {

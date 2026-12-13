@@ -69,6 +69,17 @@ export function EditMetaForm() {
         editable={!lockedMeta}
       />
 
+      {/* 文章标识符（已有则只读展示，保护既定链接） */}
+      {Boolean(metadata.articleId) && (
+        <>
+          <Text style={s.label}>文章标识符（只读）</Text>
+          <View style={[s.input, s.dateDisplay]}>
+            <Text style={s.dateText}>{metadata.articleId}</Text>
+          </View>
+          <Text style={s.hint}>该标识符用于区分同方向重名文章，编辑元数据时保持不变</Text>
+        </>
+      )}
+
       {/* 作者 */}
       <Text style={s.label}>作者</Text>
       <TextInput
