@@ -1,11 +1,11 @@
 // 文章页 HTML 模板生成器
 // 以 library/paper/ 下实际文章页结构为权威参考，产出完整可部署的 HTML
 // 0.0.7：相对路径随分类目录深度自适应（修复 misc/experimental 等深层目录下 CSS/JS/图片失效）
-import { marked } from 'marked';
 import type { ArticleFormData } from '../types';
 import { tagInlineStyleCss, type TagColorMap } from '../lib/tag-colors';
 import { siteHeadExtras } from './site-assets';
 import { formatDateCN, nowFormatted } from '../lib/date-format';
+import { renderMarkdownBody } from '../lib/markdown-renderer';
 
 export { formatDateCN };
 
@@ -130,37 +130,9 @@ export function generateArticleHtml(data: ArticleFormData, categoryDir = 'paper'
   const rootPrefix = '../'.repeat(depth + 1); // paper → ../../，misc/experimental → ../../../
   const libPrefix = '../'.repeat(depth); // paper → ../，misc/experimental → ../../
 
-  // 脚注引用：将正文中的 [^n] 替换为上标可点击引用（链接到页脚解释处）
-  // 1) 规范化提示框等自定义 div，确保其前后具有空行以便 marked 能正确解析内部的 Markdown 表格与列表
-  let normalized = (data.bodyMarkdown || '')
-    .replace(/(<div\s+class="[^"]*">)\n(?!\n)/gi, '$1\n\n')
-    .replace(/(?<!\n)\n(<\/div>)/gi, '\n\n$1');
-
-  // 2) 保护代码块/行内代码/公式块，避免其中的字面 [n] 或符号被误替换与破坏
-  // 3) 编号超出脚注列表范围的引用保留原文（避免悬空锚点）
-  const codeSpans: string[] = [];
-  const protectedMd = normalized.replace(
-    /(```[\s\S]*?```|`[^`\n]*`|\$\$[\s\S]*?\$\$|\$[^\$\n]+\$)/g,
-    (m) => {
-      codeSpans.push(m);
-      return `\u0000${codeSpans.length - 1}\u0000`;
-    },
-  );
-
-  // 4) 保护普通数字/算式中的乘号 *（如 30*4 自动转义为 30\*4，5*(8 转义为 5\*(8，避免被 Markdown 误识别为斜体 <em>）
-  const mathProtected = protectedMd.replace(/([\d\)])\s*\*+\s*([\d\(])/g, '$1\\*$2');
-
-  const footnoteCount = data.footnotes?.length ?? 0;
-  const bodyWithFootnotes = mathProtected
-    .replace(/\[\^(\d+)\]/g, (match, n: string) => {
-      const idx = parseInt(n, 10);
-      if (idx < 1 || idx > footnoteCount) return match;
-      return `<sup class="article-footnote-ref" id="article-fnref-${n}"><a href="#article-fn-${n}">[${n}]</a></sup>`;
-    })
-    .replace(/\u0000(\d+)\u0000/g, (_, i) => codeSpans[parseInt(i, 10)]);
-
-  const rawBodyHtml = marked.parse(bodyWithFootnotes, { async: false }) as string;
-  const bodyHtml = rawBodyHtml.replace(/<table>([\s\S]*?)<\/table>/g, '<div class="sl-table-wrapper">\n<table>$1</table>\n</div>');
+  // 统一正文渲染管线：先保护数学公式（防 marked 吃掉矩阵换行 \\、下划线 _ 与 ===），再处理脚注/表格/高亮
+  const { html: bodyHtml, hasMath } = renderMarkdownBody(data.bodyMarkdown || '', data.footnotes || []);
+  const needMathJax = Boolean(data.includeMathJax || hasMath);
 
   // 元数据项
   const metaItems: string[] = [
@@ -251,7 +223,7 @@ export function generateArticleHtml(data: ArticleFormData, categoryDir = 'paper'
 <meta name="keywords" content="图书馆,知识,学习,牧羊人">
 <link rel="stylesheet" href="${rootPrefix}css/style.css">
   ${siteHeadExtras(rootPrefix)}
-${data.includeMathJax ? MATHJAX_HEAD : ''}
+${needMathJax ? MATHJAX_HEAD : ''}
 </head>
 <body>
 <header>

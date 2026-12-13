@@ -12,6 +12,7 @@ import { marked } from 'marked';
 import type { ArticleFormData, KnowledgeCategory } from '../types';
 import { siteHeadExtras } from './site-assets';
 import { MATHJAX_HEAD } from './article';
+import { renderMarkdownBody } from '../lib/markdown-renderer';
 
 /** 将 YYYY-MM-DD 格式化为 YYYY年M月D日 */
 export function formatDateCN(dateStr: string): string {
@@ -415,29 +416,18 @@ export function generateKnowledgeEntryHtml(data: ArticleFormData): string {
     data.relatedEntries ?? '',
   );
 
+  let anyMath = false;
   const sectionHtml = sections
     .map((sec) => {
       if (sec.domId === RELATED_SECTION.domId) {
         return `  <section id="${sec.domId}">\n    <h2>${sec.title}</h2>\n    ${relatedHtml || '<ul class="kh-related-list"></ul>'}\n  </section>`;
       }
-      const normalized = (sec.markdown || '')
-        .replace(/(<div\s+class="[^"]*">)\n(?!\n)/gi, '$1\n\n')
-        .replace(/(?<!\n)\n(<\/div>)/gi, '\n\n$1');
-      const codeSpans: string[] = [];
-      const protectedMd = normalized.replace(
-        /(```[\s\S]*?```|`[^`\n]*`|\$\$[\s\S]*?\$\$|\$[^\$\n]+\$)/g,
-        (m) => {
-          codeSpans.push(m);
-          return `\u0000${codeSpans.length - 1}\u0000`;
-        },
-      );
-      const mathProtected = protectedMd.replace(/([\d\)])\s*\*+\s*([\d\(])/g, '$1\\*$2');
-      const restored = mathProtected.replace(/\u0000(\d+)\u0000/g, (_, i) => codeSpans[parseInt(i, 10)]);
-      const rawInner = (marked.parse(restored, { async: false }) as string).trim();
-      const inner = rawInner.replace(/<table>([\s\S]*?)<\/table>/g, '<div class="sl-table-wrapper">\n<table>$1</table>\n</div>');
+      const { html: inner, hasMath } = renderMarkdownBody(sec.markdown || '', []);
+      if (hasMath) anyMath = true;
       return `  <section id="${sec.domId}">\n    <h2>${escapeHtml(sec.title)}</h2>\n    ${inner}\n  </section>`;
     })
     .join('\n\n');
+  const needMathJax = Boolean(data.includeMathJax || anyMath);
 
   // 图谱节点：沿用合并后的相关词条（手工优先），不足四个时补分类与知识馆
   const nodeEntries = relatedEntries.slice(0, GRAPH_SPOTS.length);
@@ -476,7 +466,7 @@ export function generateKnowledgeEntryHtml(data: ArticleFormData): string {
   <style>
 ${ENTRY_PAGE_CSS}
   </style>
-  ${data.includeMathJax ? MATHJAX_HEAD : ''}
+  ${needMathJax ? MATHJAX_HEAD : ''}
 </head>
 <body class="kh-body">
 

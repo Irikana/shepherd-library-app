@@ -17,6 +17,27 @@ export function htmlToMarkdown(bodyHtml: string): string | null {
       strongDelimiter: '**',
     });
 
+    // 数学公式保护（.sl-math-block / .sl-math-inline）：直接输出原始 LaTeX，避免 turndown 转义 \\ 与 _
+    td.addRule('mathSpan', {
+      filter: (node) => {
+        if (node.nodeName !== 'SPAN') return false;
+        const cls = node.getAttribute?.('class') ?? '';
+        return /\bsl-math-(?:block|inline)\b/.test(cls);
+      },
+      replacement: (_content, node) => {
+        const cls = (node as HTMLElement).getAttribute?.('class') ?? '';
+        const raw = ((node as HTMLElement).textContent ?? '').trim();
+        if (!raw) return '';
+        return /\bsl-math-block\b/.test(cls) ? `\n\n${raw}\n\n` : raw;
+      },
+    });
+
+    // 高亮 <mark> → ==文本==
+    td.addRule('markHighlight', {
+      filter: 'mark',
+      replacement: (content) => (content ? `==${content}==` : ''),
+    });
+
     // 脚注上标引用：<sup class="article-footnote-ref"><a href="#article-fn-n">[n]</a></sup> → [^n]
     td.addRule('footnoteRef', {
       filter: (node) => {
@@ -62,7 +83,26 @@ export function htmlToMarkdown(bodyHtml: string): string | null {
       },
     });
 
-    return td.turndown(bodyHtml).replace(/\n{3,}/g, '\n\n').trim();
+    // 保护遗留 HTML 中的原始 $$...$$ / $...$ 公式，避免 turndown 把 \\ 与 _ 转义坏掉
+    const mathTokens: string[] = [];
+    const safeHtml = bodyHtml.replace(
+      /(<span\b[^>]*class="[^"]*\bsl-math-(?:block|inline)\b[^"]*"[^>]*>[\s\S]*?<\/span>)|(\$\$[\s\S]+?\$\$)/gi,
+      (full, spanMatch, rawDisplay) => {
+        if (spanMatch) return full; // 交由 mathSpan 规则处理
+        const decoded = String(rawDisplay)
+          .replace(/&amp;/g, '&')
+          .replace(/&lt;/g, '<')
+          .replace(/&gt;/g, '>');
+        mathTokens.push(decoded);
+        return `\uE005${mathTokens.length - 1}\uE005`;
+      },
+    );
+
+    return td
+      .turndown(safeHtml)
+      .replace(/\uE005(\d+)\uE005/g, (_m, i: string) => `\n\n${mathTokens[Number(i)] ?? ''}\n\n`)
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
   } catch {
     return null;
   }

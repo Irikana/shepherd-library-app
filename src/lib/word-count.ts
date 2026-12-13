@@ -58,9 +58,9 @@ function stripSyntaxAndCount(raw: string): number {
   s = s.replace(/^\s*\d+\.\s+/gm, '');
   s = s.replace(/^\s*[-*_]{3,}\s*$/gm, '');
 
-  // 7. 移除行内 Markdown 修饰符（** / __ / * / ~~ / `）与表格分隔行 |---|---|
+  // 7. 移除行内 Markdown 修饰符（** / __ / * / ~~ / ` / == / $$ / $）与表格分隔行 |---|---|
   s = s.replace(/^\s*\|?(?:\s*:?-+:?\s*\|)+\s*$/gm, '');
-  s = s.replace(/\*\*|__|~~|`/g, '');
+  s = s.replace(/\*\*|__|~~|`|==|\$\$/g, '');
   s = s.replace(/(^|\s)\*(?=\S)|(?<=\S)\*(\s|$)/g, '$1$2');
   s = s.replace(/\|/g, ' ');
 

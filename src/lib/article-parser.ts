@@ -1,9 +1,9 @@
-import { marked } from 'marked';
 import type { ArticleFormData, ArticleType } from '../types';
 import { ARTICLE_CATEGORIES } from './article-sync';
 import { renderTags } from '../templates/article';
 import { normalizeDateToMinute, formatDateCN, nowFormatted } from './date-format';
 import type { TagColorMap } from './tag-colors';
+import { renderMarkdownBody } from './markdown-renderer';
 
 /** 判断 HTML 是否为 App 生成的文章页（class token 匹配，兼容 class="section-padding page-title-main" 多类名） */
 function hasClassToken(html: string, token: string): boolean {
@@ -312,12 +312,15 @@ export function updateArticleHtml(html: string, form: ArticleFormData, tagColors
     }
   }
 
-  // 5. 切换 MathJax 脚本
+  // 5. 切换 MathJax 脚本（显式开启或正文检测到公式包裹类时自动注入）
   const hasMathJax = result.includes('MathJax-script');
-  if (form.includeMathJax && !hasMathJax) {
+  const needsMathJax = Boolean(
+    form.includeMathJax || result.includes('sl-math-block') || result.includes('sl-math-inline'),
+  );
+  if (needsMathJax && !hasMathJax) {
     // 添加 MathJax（在 </head> 前）
     result = result.replace('</head>', `${MATHJAX_HEAD}\n</head>`);
-  } else if (!form.includeMathJax && hasMathJax) {
+  } else if (!needsMathJax && hasMathJax) {
     // 移除 MathJax 脚本块
     result = result.replace(/<script>\s*MathJax\s*=\s*\{[\s\S]*?\};\s*<\/script>\s*<script id="MathJax-script"[\s\S]*?<\/script>\n?/, '');
   }
@@ -635,32 +638,5 @@ export function updatePageTitle(html: string, title: string): string {
  * 代码块/行内代码中的字面 [^n] 保护不替换，编号超出脚注列表范围的引用保留原文。
  */
 export function markdownToBodyHtml(markdown: string, footnotes: string[]): string {
-  const codeSpans: string[] = [];
-  // 1. 规范化提示框等自定义 div，确保其前后具有空行以便 marked 能正确解析内部的 Markdown 表格与列表
-  let normalized = (markdown ?? '')
-    .replace(/(<div\s+class="[^"]*">)\n(?!\n)/gi, '$1\n\n')
-    .replace(/(?<!\n)\n(<\/div>)/gi, '\n\n$1');
-
-  // 2. 保护代码块、行内代码、独立公式 $$...$$、行内公式 $...$，避免被 marked 或脚注替换破坏
-  const protectedMd = normalized.replace(
-    /(```[\s\S]*?```|`[^`\n]*`|\$\$[\s\S]*?\$\$|\$[^\$\n]+\$)/g,
-    (m) => {
-      codeSpans.push(m);
-      return `\u0000${codeSpans.length - 1}\u0000`;
-    },
-  );
-
-  // 3. 保护普通数字/算式中的乘号 *（如 30*4 自动转义为 30\*4，5*(8 转义为 5\*(8，避免被 Markdown 误识别为斜体 <em>）
-  const mathProtected = protectedMd.replace(/([\d\)])\s*\*+\s*([\d\(])/g, '$1\\*$2');
-
-  const footnoteCount = footnotes?.length ?? 0;
-  const bodyWithFootnotes = mathProtected
-    .replace(/\[\^(\d+)\]/g, (match, n: string) => {
-      const idx = parseInt(n, 10);
-      if (idx < 1 || idx > footnoteCount) return match;
-      return `<sup class="article-footnote-ref" id="article-fnref-${n}"><a href="#article-fn-${n}">[${n}]</a></sup>`;
-    })
-    .replace(/\u0000(\d+)\u0000/g, (_, i) => codeSpans[parseInt(i, 10)]);
-  const parsedHtml = marked.parse(bodyWithFootnotes, { async: false }) as string;
-  return parsedHtml.replace(/<table>([\s\S]*?)<\/table>/g, '<div class="sl-table-wrapper">\n<table>$1</table>\n</div>');
+  return renderMarkdownBody(markdown ?? '', footnotes ?? []).html;
 }

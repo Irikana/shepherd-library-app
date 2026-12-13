@@ -1,12 +1,16 @@
-// Markdown 正文编辑器（任务 5/6/7）
-// - 支持「块编辑（方案 A：图形化可交互组件块 + 可交互脚注胶囊）」与「纯文本」双模式无缝切换
-// - 作者实写字数统计：排除 HTML/Markdown 语法外壳、未修改占位符与 [^n] 脚注标记；计入功能块与脚注内实写文字
-// - 锁定/解锁滚动位置跟进：编辑态外层 ScrollView 与锁定态 ReadOnlyText 双向同步偏移 y
-// - 资产与图片索引弹窗：浏览仓库目录 / 上传新图片 / 调整显示宽度后一键插入
+// Markdown 正文编辑器（块级可拖动 WYSIWYG + 纯文本双模式）
+// - 专用交互块：正文段落、H1–H6 标题块（实时自动编号）、$$ 数学公式块（矩阵快捷模板 + 渲染预览）、
+//   蓝框、灰引、红警、Callout、折叠块、图片（含资产索引与宽度）、代码块、分割线
+// - 真拖动排序：每个块配 ⋮⋮ 拖动手柄（PanResponder + 实时落点指示条），松手自动重排脚注序号
+// - 行内附着脚注小块（InlineFootnoteText）：免手敲 [^n]，点击原地展开编辑，按住左右拖动调位，删后自动重排
+// - 正文拆分：支持「光标拆分」与「按段全拆」（并支持合并回上一个正文块）
+// - 锁定/解锁滚动位置无缝同步（ScrollView <-> ReadOnlyText）
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Animated,
   Image,
   Modal,
+  PanResponder,
   Platform,
   Pressable,
   ScrollView,
@@ -20,27 +24,33 @@ import { FONT, SPACING, useTheme, type Palette } from '../theme';
 import { buildSectionScaffold } from '../templates/knowledge-entry';
 import { ReadOnlyText } from './ReadOnlyText';
 import { AssetPickerModal, type AssetPickResult } from './AssetPickerModal';
+import { InlineFootnoteText } from './InlineFootnoteText';
+import { MathBlockCard } from './MathBlockCard';
 import { useTemplatesStore } from '../store/templates-store';
 import { SITE_BASE_URL } from '../lib/config';
 import { countAuthorWords } from '../lib/word-count';
 import {
   BLOCK_META,
-  extractFootnoteRefsInOrder,
+  computeHeadingNumbers,
+  mergeTextBlockWithPrev,
   nextBlockId,
   normalizeFootnoteOrder,
   parseBlocksFromMarkdown,
   removeFootnoteAndRenumber,
   serializeBlocksToMarkdown,
+  splitTextBlockAtOffset,
+  splitTextBlockByParagraphs,
   type BlockType,
   type EditorBlock,
+  type HeadingLevel,
 } from '../lib/block-parser';
 import type { EntryType } from '../types';
 
 interface InsertAction {
   label: string;
   display?: string;
-  /** 若设置，在「块编辑」模式下直接插入独立图形化块；否则插入行内 Markdown 到当前文本块 */
   blockType?: BlockType;
+  headingLevel?: HeadingLevel;
   insert: (before: string, selStart: number, selEnd: number) => { text: string; cursor: number };
 }
 
@@ -63,8 +73,32 @@ const TABLE = '| 表头1 | 表头2 |\n| --- | --- |\n| §内容 | 内容 |';
 const CALLOUT = '<div class="callout">\n  <span class="icon">※</span>\n  <p>§提示内容</p>\n</div>';
 
 const LIBRARY_ACTIONS: InsertAction[] = [
-  { label: 'H2', display: 'H2', insert: (b, s) => ({ text: b.slice(0, s) + '## ' + b.slice(s), cursor: s + 3 }) },
-  { label: 'H3', display: 'H3', insert: (b, s) => ({ text: b.slice(0, s) + '### ' + b.slice(s), cursor: s + 4 }) },
+  {
+    label: '标题块',
+    display: 'H 标题',
+    blockType: 'heading',
+    headingLevel: 2,
+    insert: (b, s) => ({ text: b.slice(0, s) + '## ' + b.slice(s), cursor: s + 3 }),
+  },
+  {
+    label: '公式块',
+    display: '$$ 公式',
+    blockType: 'math',
+    insert: (b, s, e) => {
+      const sel = b.slice(s, e) || '公式';
+      const text = b.slice(0, s) + `$$\n${sel}\n$$` + b.slice(e);
+      return { text, cursor: s + 3 + sel.length };
+    },
+  },
+  {
+    label: '行内公式',
+    display: '$x$',
+    insert: (b, s, e) => {
+      const sel = b.slice(s, e) || '公式';
+      const text = b.slice(0, s) + `$${sel}$` + b.slice(e);
+      return { text, cursor: s + 1 + sel.length };
+    },
+  },
   {
     label: '加粗',
     display: 'B',
@@ -89,6 +123,15 @@ const LIBRARY_ACTIONS: InsertAction[] = [
     insert: (b, s, e) => {
       const sel = b.slice(s, e) || '删除';
       const text = b.slice(0, s) + `~~${sel}~~` + b.slice(e);
+      return { text, cursor: s + 2 + sel.length };
+    },
+  },
+  {
+    label: '高亮',
+    display: '== 高亮',
+    insert: (b, s, e) => {
+      const sel = b.slice(s, e) || '重点';
+      const text = b.slice(0, s) + `==${sel}==` + b.slice(e);
       return { text, cursor: s + 2 + sel.length };
     },
   },
@@ -140,24 +183,6 @@ const LIBRARY_ACTIONS: InsertAction[] = [
     insert: (b, s) =>
       snippetAction('折叠块', '<details>\n  <summary>标题</summary>\n  <div>\n    §\n  </div>\n</details>').insert(b, s, s),
   },
-  {
-    label: '行内公式',
-    display: '$x$',
-    insert: (b, s, e) => {
-      const sel = b.slice(s, e) || '公式';
-      const text = b.slice(0, s) + `$${sel}$` + b.slice(e);
-      return { text, cursor: s + 1 + sel.length };
-    },
-  },
-  {
-    label: '独立公式',
-    display: '$$',
-    insert: (b, s, e) => {
-      const sel = b.slice(s, e) || '公式';
-      const text = b.slice(0, s) + `$$\n${sel}\n$$` + b.slice(e);
-      return { text, cursor: s + 3 + sel.length };
-    },
-  },
 ];
 
 const SECTION_ACTION: InsertAction = {
@@ -178,8 +203,8 @@ const SECTION_ACTION: InsertAction = {
 };
 
 const KNOWLEDGE_LABELS = new Set([
-  'H3', '加粗', '斜体', '删除线', '行内代码', '代码块', '链接', '引用', '列表', '有序',
-  '蓝框', '灰引', '表格', '分割线', '换行', '行内公式', '独立公式',
+  '标题块', '公式块', '行内公式', '加粗', '斜体', '删除线', '高亮', '行内代码', '代码块',
+  '链接', '引用', '列表', '有序', '蓝框', '灰引', '表格', '分割线', '换行',
 ]);
 
 const KNOWLEDGE_ACTIONS: InsertAction[] = [
@@ -235,8 +260,12 @@ const SYMBOL_GROUPS: { title: string; items: { label: string; insert: string }[]
     ],
   },
   {
-    title: '结构',
+    title: '矩阵与结构',
     items: [
+      { label: '圆括号矩阵', insert: '\\begin{pmatrix}\n§a & b \\\\\nc & d\n\\end{pmatrix}' },
+      { label: '方括号矩阵', insert: '\\begin{bmatrix}\n§1 & 0 \\\\\n0 & 1\n\\end{bmatrix}' },
+      { label: '行列式', insert: '\\begin{vmatrix}\n§a & b \\\\\nc & d\n\\end{vmatrix}' },
+      { label: '分段函数', insert: '\\begin{cases}\n§x, & x \\ge 0 \\\\\n-x, & x < 0\n\\end{cases}' },
       { label: '分数 \\dfrac', insert: '\\dfrac{§a}{b}' },
       { label: '根号 \\sqrt', insert: '\\sqrt{§x}' },
       { label: '上标 x²', insert: 'x^{§2}' },
@@ -252,6 +281,15 @@ const SYMBOL_GROUPS: { title: string; items: { label: string; insert: string }[]
 ];
 
 const WIDTH_PRESETS = ['', '25%', '50%', '75%', '100%'];
+const HEADING_LEVELS: HeadingLevel[] = [1, 2, 3, 4, 5, 6];
+const HEADING_FONT_SIZES: Record<HeadingLevel, number> = {
+  1: 21,
+  2: 18.5,
+  3: 17,
+  4: 15.8,
+  5: 14.8,
+  6: 13.8,
+};
 
 function resolveImagePreviewUrl(src: string, currentDir: string): string | null {
   const s = (src || '').trim();
@@ -265,6 +303,52 @@ function resolveImagePreviewUrl(src: string, currentDir: string): string | null 
     else baseParts.push(seg);
   }
   return `${SITE_BASE_URL}/${baseParts.map(encodeURIComponent).join('/')}`;
+}
+
+/** 块卡片专用拖动手柄（PanResponder 接管垂直拖拽，拖动时锁定外层 ScrollView） */
+function BlockDragHandle({
+  active,
+  onStart,
+  onMove,
+  onEnd,
+  colors,
+}: {
+  active: boolean;
+  onStart: () => void;
+  onMove: (dy: number) => void;
+  onEnd: (dy: number) => void;
+  colors: Palette;
+}) {
+  const s = createStyles(colors);
+  const cbRef = useRef({ onStart, onMove, onEnd });
+  cbRef.current = { onStart, onMove, onEnd };
+
+  const pan = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => true,
+        onMoveShouldSetPanResponder: () => true,
+        onPanResponderGrant: () => {
+          cbRef.current.onStart();
+        },
+        onPanResponderMove: (_e, g) => {
+          cbRef.current.onMove(g.dy);
+        },
+        onPanResponderRelease: (_e, g) => {
+          cbRef.current.onEnd(g.dy);
+        },
+        onPanResponderTerminate: (_e, g) => {
+          cbRef.current.onEnd(g.dy);
+        },
+      }),
+    [],
+  );
+
+  return (
+    <View {...pan.panHandlers} style={[s.dragHandle, active && s.dragHandleActive]}>
+      <Text style={[s.dragHandleText, active && s.dragHandleTextActive]}>⋮⋮</Text>
+    </View>
+  );
 }
 
 export function MarkdownEditor({
@@ -294,7 +378,6 @@ export function MarkdownEditor({
   const s = createStyles(colors);
   const effectiveDir = currentDir ?? (isKnowledge ? 'knowledge-hall/categories/phenomenon' : 'library/paper');
 
-  // 编辑器模式：blocks（方案 A 可视化块级 WYSIWYG） / raw（纯文本）
   const [mode, setMode] = useState<'blocks' | 'raw'>('blocks');
   const [blocks, setBlocks] = useState<EditorBlock[]>(() => parseBlocksFromMarkdown(value));
   const lastSerializedRef = useRef<string>(value);
@@ -302,6 +385,16 @@ export function MarkdownEditor({
   const rawInputRef = useRef<TextInput>(null);
   const selectionRef = useRef({ start: 0, end: 0 });
   const blockSelRef = useRef<Record<string, { start: number; end: number }>>({});
+
+  // 块级拖动状态（PanResponder + Animated 实时跟随）
+  const [draggingBlockId, setDraggingBlockId] = useState<string | null>(null);
+  const [dropTargetIndex, setDropTargetIndex] = useState<number | null>(null);
+  const [fnDragLockScroll, setFnDragLockScroll] = useState(false);
+  const dragAnimY = useRef(new Animated.Value(0)).current;
+  const blockLayoutsRef = useRef<Record<string, { y: number; height: number }>>({});
+
+  // 刚插入的新脚注自动展开（块 ID + 脚注编号）
+  const [autoExpandFn, setAutoExpandFn] = useState<{ blockId: string; num: number } | null>(null);
 
   // 滚动同步（任务 6）
   const scrollRef = useRef<ScrollView>(null);
@@ -313,15 +406,14 @@ export function MarkdownEditor({
   const [templatesVisible, setTemplatesVisible] = useState(false);
   const [assetPickerVisible, setAssetPickerVisible] = useState(false);
   const [assetTargetBlockId, setAssetTargetBlockId] = useState<string | null>(null);
-  const [editingFootnoteIdx, setEditingFootnoteIdx] = useState<number | null>(null);
-  const [footnoteDraftText, setFootnoteDraftText] = useState('');
   const [collapsedDetails, setCollapsedDetails] = useState<Record<string, boolean>>({});
 
   const templates = useTemplatesStore((st) => st.templates);
   const lockedBody = !editable;
   const actions = isKnowledge ? KNOWLEDGE_ACTIONS : LIBRARY_ACTIONS;
+  const headingNumbers = useMemo(() => computeHeadingNumbers(blocks), [blocks]);
 
-  // 外部 value 变更时同步回 blocks（自己序列化产生的变更跳过，保留输入焦点与 block id）
+  // 外部 value 变更时同步回 blocks
   useEffect(() => {
     if (value !== lastSerializedRef.current) {
       lastSerializedRef.current = value;
@@ -333,7 +425,6 @@ export function MarkdownEditor({
     }
   }, [value]);
 
-  // 解锁/切换模式时允许重新恢复滚动位置
   useEffect(() => {
     if (editable) restoredRef.current = false;
   }, [editable, mode]);
@@ -352,28 +443,10 @@ export function MarkdownEditor({
     onScroll?.(y);
   };
 
-  const commitBlocks = (next: EditorBlock[]) => {
+  const commitBlocks = (next: EditorBlock[], renumberFootnotes = false) => {
     const safe = next.length ? next : [{ id: nextBlockId(), type: 'text' as BlockType, content: '' }];
-    setBlocks(safe);
     const md = serializeBlocksToMarkdown(safe);
-    lastSerializedRef.current = md;
-    onChangeText(md);
-  };
-
-  const updateBlock = (id: string, patch: Partial<EditorBlock>) => {
-    commitBlocks(blocks.map((b) => (b.id === id ? { ...b, ...patch } : b)));
-  };
-
-  const moveBlock = (id: string, dir: -1 | 1) => {
-    const idx = blocks.findIndex((b) => b.id === id);
-    const target = idx + dir;
-    if (idx < 0 || target < 0 || target >= blocks.length) return;
-    const next = [...blocks];
-    const [item] = next.splice(idx, 1);
-    next.splice(target, 0, item);
-    // 移动块后同步按出现顺序整理脚注编号，保证引用与页脚一致
-    const md = serializeBlocksToMarkdown(next);
-    if (onChangeFootnotes && /\[\^\d+\]/.test(md)) {
+    if (renumberFootnotes && onChangeFootnotes && /\[\^\d+\]/.test(md)) {
       const normalized = normalizeFootnoteOrder(md, footnotes);
       lastSerializedRef.current = normalized.bodyMarkdown;
       setBlocks(parseBlocksFromMarkdown(normalized.bodyMarkdown));
@@ -381,12 +454,69 @@ export function MarkdownEditor({
       onChangeFootnotes(normalized.footnotes);
       return;
     }
-    commitBlocks(next);
+    setBlocks(safe);
+    lastSerializedRef.current = md;
+    onChangeText(md);
+  };
+
+  const updateBlock = (id: string, patch: Partial<EditorBlock>, renumberFootnotes = false) => {
+    commitBlocks(
+      blocks.map((b) => (b.id === id ? { ...b, ...patch } : b)),
+      renumberFootnotes,
+    );
+  };
+
+  const moveBlockToIndex = (fromIdx: number, toIdx: number) => {
+    if (fromIdx < 0 || toIdx < 0 || fromIdx >= blocks.length || toIdx >= blocks.length || fromIdx === toIdx) return;
+    const next = [...blocks];
+    const [item] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, item);
+    commitBlocks(next, true);
+  };
+
+  const computeDropIndex = (fromIdx: number, blockId: string, dy: number): number => {
+    const lay = blockLayoutsRef.current[blockId];
+    if (!lay) return fromIdx;
+    const draggedCenter = lay.y + lay.height / 2 + dy;
+    let target = fromIdx;
+    for (let i = 0; i < blocks.length; i++) {
+      if (i === fromIdx) continue;
+      const other = blockLayoutsRef.current[blocks[i].id];
+      if (!other) continue;
+      const mid = other.y + other.height / 2;
+      if (i < fromIdx && draggedCenter < mid) {
+        target = Math.min(target, i);
+      } else if (i > fromIdx && draggedCenter > mid) {
+        target = Math.max(target, i);
+      }
+    }
+    return target;
+  };
+
+  const startBlockDrag = (blockId: string, idx: number) => {
+    dragAnimY.setValue(0);
+    setDraggingBlockId(blockId);
+    setDropTargetIndex(idx);
+  };
+
+  const moveBlockDrag = (blockId: string, fromIdx: number, dy: number) => {
+    dragAnimY.setValue(dy);
+    setDropTargetIndex(computeDropIndex(fromIdx, blockId, dy));
+  };
+
+  const endBlockDrag = (blockId: string, fromIdx: number, dy: number) => {
+    const toIdx = computeDropIndex(fromIdx, blockId, dy);
+    dragAnimY.setValue(0);
+    setDraggingBlockId(null);
+    setDropTargetIndex(null);
+    if (toIdx !== fromIdx) {
+      moveBlockToIndex(fromIdx, toIdx);
+    }
   };
 
   const deleteBlock = (id: string) => {
     const next = blocks.filter((b) => b.id !== id);
-    commitBlocks(next);
+    commitBlocks(next, true);
   };
 
   const insertBlockAfterFocus = (newBlk: EditorBlock) => {
@@ -398,7 +528,6 @@ export function MarkdownEditor({
     commitBlocks(next);
   };
 
-  // 纯文本模式下应用片段
   const applyRawInsert = (nextText: string, cursor: number) => {
     lastSerializedRef.current = nextText;
     onChangeText(nextText);
@@ -409,14 +538,13 @@ export function MarkdownEditor({
     });
   };
 
-  // 块模式下对当前 text 块应用行内 Markdown 插入
   const applyTextToActiveBlock = (
     transform: (content: string, start: number, end: number) => { text: string; cursor: number },
-  ) => {
-    let target = blocks.find((b) => b.id === activeBlockIdRef.current && b.type === 'text');
-    if (!target) {
-      target = blocks.find((b) => b.type === 'text');
-    }
+  ): string | null => {
+    let target = blocks.find(
+      (b) => b.id === activeBlockIdRef.current && (b.type === 'text' || b.type === 'math' || b.type === 'blue-box' || b.type === 'quote-box' || b.type === 'red-box' || b.type === 'callout'),
+    );
+    if (!target) target = blocks.find((b) => b.type === 'text');
     if (!target) {
       const created: EditorBlock = { id: nextBlockId(), type: 'text', content: '' };
       const { text: res, cursor } = transform('', 0, 0);
@@ -424,12 +552,13 @@ export function MarkdownEditor({
       activeBlockIdRef.current = created.id;
       blockSelRef.current[created.id] = { start: cursor, end: cursor };
       commitBlocks([...blocks, created]);
-      return;
+      return created.id;
     }
     const sel = blockSelRef.current[target.id] ?? { start: target.content.length, end: target.content.length };
     const { text: res, cursor } = transform(target.content, sel.start, sel.end);
     blockSelRef.current[target.id] = { start: cursor, end: cursor };
     updateBlock(target.id, { content: res });
+    return target.id;
   };
 
   const handleAction = (action: InsertAction) => {
@@ -441,19 +570,23 @@ export function MarkdownEditor({
     }
     if (action.blockType) {
       const defaults: Partial<EditorBlock> =
-        action.blockType === 'blue-box'
-          ? { content: '内容' }
-          : action.blockType === 'quote-box'
-            ? { content: '引用或参考内容' }
-            : action.blockType === 'red-box'
-              ? { content: '警告内容（请谨慎使用）' }
-              : action.blockType === 'callout'
-                ? { content: '提示内容' }
-                : action.blockType === 'details'
-                  ? { title: '标题', content: '' }
-                  : action.blockType === 'code'
-                    ? { title: 'js', content: '' }
-                    : { content: '---' };
+        action.blockType === 'heading'
+          ? { level: action.headingLevel ?? 2, content: '' }
+          : action.blockType === 'math'
+            ? { content: '' }
+            : action.blockType === 'blue-box'
+              ? { content: '内容' }
+              : action.blockType === 'quote-box'
+                ? { content: '引用或参考内容' }
+                : action.blockType === 'red-box'
+                  ? { content: '警告内容（请谨慎使用）' }
+                  : action.blockType === 'callout'
+                    ? { content: '提示内容' }
+                    : action.blockType === 'details'
+                      ? { title: '标题', content: '' }
+                      : action.blockType === 'code'
+                        ? { title: 'js', content: '' }
+                        : { content: '---' };
       insertBlockAfterFocus({ id: nextBlockId(), type: action.blockType, content: '', ...defaults });
       return;
     }
@@ -468,13 +601,14 @@ export function MarkdownEditor({
       applyRawInsert(value.slice(0, start) + clean + value.slice(end), start + (caret >= 0 ? caret : clean.length));
       return;
     }
-    applyTextToActiveBlock((b, s, e) => {
+    applyTextToActiveBlock((b, st, en) => {
       const caret = snippet.indexOf('§');
       const clean = snippet.replace('§', '');
-      return { text: b.slice(0, s) + clean + b.slice(e), cursor: s + (caret >= 0 ? caret : clean.length) };
+      return { text: b.slice(0, st) + clean + b.slice(en), cursor: st + (caret >= 0 ? caret : clean.length) };
     });
   };
 
+  /** 插入附着式脚注小块：在当前文字光标处插入 [^n]，并在原地展开详情输入框（全程免手敲） */
   const insertFootnote = () => {
     let maxN = 0;
     const re = /\[\^(\d+)\]/g;
@@ -489,35 +623,65 @@ export function MarkdownEditor({
       const nextNotes = [...footnotes];
       while (nextNotes.length < n) nextNotes.push('');
       onChangeFootnotes(nextNotes);
-      setEditingFootnoteIdx(n);
-      setFootnoteDraftText(nextNotes[n - 1] ?? '');
     }
 
     if (mode === 'raw') {
       const { start, end } = selectionRef.current;
       applyRawInsert(value.slice(0, start) + marker + value.slice(end), start + marker.length);
+      return;
+    }
+
+    // 优先插入到当前正文/框块中，并自动按出现顺序整理编号并展开编辑
+    let target = blocks.find(
+      (b) =>
+        b.id === activeBlockIdRef.current &&
+        (b.type === 'text' || b.type === 'blue-box' || b.type === 'quote-box' || b.type === 'red-box' || b.type === 'callout'),
+    );
+    if (!target) target = blocks.find((b) => b.type === 'text');
+    let nextBlocks: EditorBlock[];
+    let targetId: string;
+    if (!target) {
+      const created: EditorBlock = { id: nextBlockId(), type: 'text', content: marker };
+      targetId = created.id;
+      activeBlockIdRef.current = created.id;
+      nextBlocks = [...blocks, created];
     } else {
-      applyTextToActiveBlock((b, s, e) => ({
-        text: b.slice(0, s) + marker + b.slice(e),
-        cursor: s + marker.length,
-      }));
+      targetId = target.id;
+      const sel = blockSelRef.current[target.id] ?? { start: target.content.length, end: target.content.length };
+      const updatedText = target.content.slice(0, sel.start) + marker + target.content.slice(sel.end);
+      blockSelRef.current[target.id] = { start: sel.start + marker.length, end: sel.start + marker.length };
+      nextBlocks = blocks.map((b) => (b.id === targetId ? { ...b, content: updatedText } : b));
     }
-  };
 
-  const openEditFootnote = (n1Based: number) => {
-    setEditingFootnoteIdx(n1Based);
-    setFootnoteDraftText(footnotes[n1Based - 1] ?? '');
-  };
-
-  const saveFootnoteEdit = () => {
-    if (editingFootnoteIdx === null) return;
+    const md = serializeBlocksToMarkdown(nextBlocks);
     if (onChangeFootnotes) {
-      const next = [...footnotes];
-      while (next.length < editingFootnoteIdx) next.push('');
-      next[editingFootnoteIdx - 1] = footnoteDraftText;
-      onChangeFootnotes(next);
+      const nextNotes = [...footnotes];
+      while (nextNotes.length < n) nextNotes.push('');
+      const normalized = normalizeFootnoteOrder(md, nextNotes);
+      // 计算整理后的实际编号（查找新插入空脚注对应的编号）
+      const parsedNext = parseBlocksFromMarkdown(normalized.bodyMarkdown);
+      const targetIdx = nextBlocks.findIndex((b) => b.id === targetId);
+      const finalBlockId = parsedNext[targetIdx]?.id ?? parsedNext[0]?.id ?? targetId;
+      const finalRefs = (parsedNext[targetIdx]?.content || '').match(/\[\^(\d+)\]/g) || [];
+      const expandedNum =
+        finalRefs.length > 0 ? parseInt(finalRefs[finalRefs.length - 1].replace(/\D/g, ''), 10) : n;
+      lastSerializedRef.current = normalized.bodyMarkdown;
+      setBlocks(parsedNext);
+      onChangeText(normalized.bodyMarkdown);
+      onChangeFootnotes(normalized.footnotes);
+      setAutoExpandFn({ blockId: finalBlockId, num: expandedNum });
+    } else {
+      commitBlocks(nextBlocks);
+      setAutoExpandFn({ blockId: targetId, num: n });
     }
-    setEditingFootnoteIdx(null);
+  };
+
+  const handleUpdateFootnoteText = (fnNum: number, text: string) => {
+    if (!onChangeFootnotes) return;
+    const next = [...footnotes];
+    while (next.length < fnNum) next.push('');
+    next[fnNum - 1] = text;
+    onChangeFootnotes(next);
   };
 
   const handleDeleteFootnote = (n1Based: number) => {
@@ -526,7 +690,7 @@ export function MarkdownEditor({
     setBlocks(parseBlocksFromMarkdown(res.bodyMarkdown));
     onChangeText(res.bodyMarkdown);
     onChangeFootnotes?.(res.footnotes);
-    if (editingFootnoteIdx === n1Based) setEditingFootnoteIdx(null);
+    setAutoExpandFn(null);
   };
 
   const handleAssetSelected = (res: AssetPickResult) => {
@@ -620,6 +784,12 @@ export function MarkdownEditor({
             <Text style={[s.toolText, s.toolTextAccent]}>◩ 资产/图</Text>
           </Pressable>
 
+          {!isKnowledge && (
+            <Pressable style={[s.toolBtn, s.toolBtnTemplates]} onPress={insertFootnote}>
+              <Text style={[s.toolText, s.toolTextAccent]}>[^n] 插脚注</Text>
+            </Pressable>
+          )}
+
           {actions.map((a) => (
             <Pressable
               key={a.label}
@@ -639,19 +809,13 @@ export function MarkdownEditor({
             </Pressable>
           ))}
 
-          {!isKnowledge && (
-            <Pressable style={[s.toolBtn, s.toolBtnFootnote]} onPress={insertFootnote}>
-              <Text style={s.toolText}>[^n] 脚注</Text>
-            </Pressable>
-          )}
-
           <Pressable style={[s.toolBtn, s.toolBtnSymbols]} onPress={() => setSymbolsVisible(true)}>
             <Text style={s.toolText}>∑ 符号</Text>
           </Pressable>
         </ScrollView>
       </View>
 
-      {/* 编辑区域（共享统一 ScrollView 以便锁定/解锁无缝同步进度） */}
+      {/* 编辑区 */}
       {mode === 'raw' ? (
         <ScrollView
           ref={scrollRef}
@@ -680,8 +844,8 @@ export function MarkdownEditor({
             }}
             placeholder={
               isKnowledge
-                ? '在此撰写词条正文（Markdown）…\n点上方「§ 分节」建立 概述 / 详细说明 / 历史 三节，再逐节填写'
-                : '在此撰写正文（Markdown）…\n空行分段，可用上方工具栏插入排版组件或点击「≡ 模板」插入常用格式'
+                ? '在此撰写词条正文（Markdown，支持 H1–H6 与 $$ 矩阵公式）…'
+                : '在此撰写正文（Markdown，支持 H1–H6 与 $$ 矩阵公式）…'
             }
             placeholderTextColor={colors.textLight}
             multiline
@@ -697,6 +861,7 @@ export function MarkdownEditor({
           ref={scrollRef}
           style={s.scrollArea}
           contentContainerStyle={s.blocksContainer}
+          scrollEnabled={!draggingBlockId && !fnDragLockScroll}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
           onLayout={restoreScroll}
@@ -706,7 +871,16 @@ export function MarkdownEditor({
         >
           {blocks.map((blk, idx) => {
             const meta = BLOCK_META[blk.type];
-            const isBox = blk.type === 'blue-box' || blk.type === 'quote-box' || blk.type === 'red-box' || blk.type === 'callout';
+            const isDraggingThis = draggingBlockId === blk.id;
+            const showDropBefore =
+              draggingBlockId !== null &&
+              dropTargetIndex === idx &&
+              blocks.findIndex((b) => b.id === draggingBlockId) > idx;
+            const showDropAfter =
+              draggingBlockId !== null &&
+              dropTargetIndex === idx &&
+              blocks.findIndex((b) => b.id === draggingBlockId) < idx;
+
             const boxStyle =
               blk.type === 'blue-box'
                 ? s.cardBlue
@@ -716,225 +890,340 @@ export function MarkdownEditor({
                     ? s.cardRed
                     : blk.type === 'callout'
                       ? s.cardCallout
-                      : null;
-            const fnRefs = blk.type === 'text' || isBox ? extractFootnoteRefsInOrder(blk.content) : [];
+                      : blk.type === 'heading'
+                        ? s.cardHeading
+                        : blk.type === 'math'
+                          ? s.cardMath
+                          : null;
+
+            const prevIsText = idx > 0 && blocks[idx - 1].type === 'text';
+            const canSplitPara =
+              blk.type === 'text' &&
+              (blk.content.includes('\n') || blk.content.trim().length >= 10);
 
             return (
-              <View key={blk.id} style={[s.blockCard, boxStyle]}>
-                {/* 块头部：组件标签 + 移动排序 + 删除 */}
-                <View style={s.blockHeader}>
-                  <Text style={s.blockBadge}>
-                    {blk.type === 'callout' ? '※ 提示条' : meta.badge}
-                  </Text>
-                  <View style={s.blockActions}>
-                    <Pressable
-                      style={[s.blkBtn, idx === 0 && s.blkBtnDisabled]}
-                      disabled={idx === 0}
-                      onPress={() => moveBlock(blk.id, -1)}
-                    >
-                      <Text style={s.blkBtnText}>↑</Text>
-                    </Pressable>
-                    <Pressable
-                      style={[s.blkBtn, idx === blocks.length - 1 && s.blkBtnDisabled]}
-                      disabled={idx === blocks.length - 1}
-                      onPress={() => moveBlock(blk.id, 1)}
-                    >
-                      <Text style={s.blkBtnText}>↓</Text>
-                    </Pressable>
-                    {(blocks.length > 1 || blk.type !== 'text') && (
-                      <Pressable style={[s.blkBtn, s.blkBtnDel]} onPress={() => deleteBlock(blk.id)}>
-                        <Text style={s.blkBtnDelText}>删</Text>
-                      </Pressable>
-                    )}
-                  </View>
-                </View>
+              <React.Fragment key={blk.id}>
+                {showDropBefore && <View style={s.dropIndicator} />}
+                <Animated.View
+                  onLayout={(e) => {
+                    const { y, height } = e.nativeEvent.layout;
+                    blockLayoutsRef.current[blk.id] = { y, height };
+                  }}
+                  style={[
+                    s.blockCard,
+                    boxStyle,
+                    isDraggingThis && s.blockCardDragging,
+                    isDraggingThis && { transform: [{ translateY: dragAnimY }] },
+                  ]}
+                >
+                  {/* 块头部：真拖动手柄 + 类型标签 + 拆分/合并/微调/删除 */}
+                  <View style={s.blockHeader}>
+                    <View style={s.blockHeaderLeft}>
+                      <BlockDragHandle
+                        active={isDraggingThis}
+                        onStart={() => startBlockDrag(blk.id, idx)}
+                        onMove={(dy) => moveBlockDrag(blk.id, idx, dy)}
+                        onEnd={(dy) => endBlockDrag(blk.id, idx, dy)}
+                        colors={colors}
+                      />
+                      <Text style={s.blockBadge}>
+                        {blk.type === 'heading'
+                          ? `H${blk.level ?? 2}${headingNumbers[blk.id] ? ` · ${headingNumbers[blk.id]}` : ''}`
+                          : blk.type === 'callout'
+                            ? '※ 提示条'
+                            : meta.badge}
+                      </Text>
+                    </View>
 
-                {/* 块内容 */}
-                {blk.type === 'hr' ? (
-                  <View style={s.hrLine} />
-                ) : blk.type === 'image' ? (
-                  <View style={s.imgBlock}>
-                    {(() => {
-                      const uri = resolveImagePreviewUrl(blk.content, effectiveDir);
-                      return uri ? (
-                        <Image source={{ uri }} style={s.imgPreview} resizeMode="contain" />
-                      ) : null;
-                    })()}
-                    <Text style={s.imgPathText} numberOfLines={1}>
-                      路径：{blk.content}
-                    </Text>
-                    <TextInput
-                      style={s.inlineField}
-                      value={blk.title ?? ''}
-                      onChangeText={(v) => updateBlock(blk.id, { title: v })}
-                      placeholder="图片描述 (alt)"
-                      placeholderTextColor={colors.textLight}
-                    />
-                    <View style={s.widthRow}>
-                      {WIDTH_PRESETS.map((w) => {
-                        const active = (blk.width || '') === w;
-                        return (
-                          <Pressable
-                            key={w || 'auto'}
-                            style={[s.widthChip, active && s.widthChipActive]}
-                            onPress={() => updateBlock(blk.id, { width: w })}
-                          >
-                            <Text style={[s.widthChipText, active && s.widthChipTextActive]}>
-                              {w || '原图'}
-                            </Text>
-                          </Pressable>
-                        );
-                      })}
+                    <View style={s.blockActions}>
+                      {/* 正文块拆分与合并操作 */}
+                      {blk.type === 'text' && blk.content.trim().length >= 2 && (
+                        <Pressable
+                          style={[s.blkBtn, s.blkBtnSplit]}
+                          onPress={() => {
+                            const sel = blockSelRef.current[blk.id];
+                            commitBlocks(splitTextBlockAtOffset(blocks, blk.id, sel?.start));
+                          }}
+                        >
+                          <Text style={s.blkBtnSplitText}>光标拆</Text>
+                        </Pressable>
+                      )}
+                      {canSplitPara && (
+                        <Pressable
+                          style={[s.blkBtn, s.blkBtnSplit]}
+                          onPress={() => commitBlocks(splitTextBlockByParagraphs(blocks, blk.id))}
+                        >
+                          <Text style={s.blkBtnSplitText}>拆段</Text>
+                        </Pressable>
+                      )}
+                      {blk.type === 'text' && prevIsText && (
+                        <Pressable
+                          style={s.blkBtn}
+                          onPress={() => commitBlocks(mergeTextBlockWithPrev(blocks, blk.id))}
+                        >
+                          <Text style={s.blkBtnText}>并上</Text>
+                        </Pressable>
+                      )}
+
                       <Pressable
-                        style={s.rePickBtn}
-                        onPress={() => {
-                          setAssetTargetBlockId(blk.id);
-                          setAssetPickerVisible(true);
-                        }}
+                        style={[s.blkBtn, idx === 0 && s.blkBtnDisabled]}
+                        disabled={idx === 0}
+                        onPress={() => moveBlockToIndex(idx, idx - 1)}
                       >
-                        <Text style={s.rePickText}>更换资产</Text>
+                        <Text style={s.blkBtnText}>↑</Text>
                       </Pressable>
+                      <Pressable
+                        style={[s.blkBtn, idx === blocks.length - 1 && s.blkBtnDisabled]}
+                        disabled={idx === blocks.length - 1}
+                        onPress={() => moveBlockToIndex(idx, idx + 1)}
+                      >
+                        <Text style={s.blkBtnText}>↓</Text>
+                      </Pressable>
+                      {(blocks.length > 1 || blk.type !== 'text') && (
+                        <Pressable style={[s.blkBtn, s.blkBtnDel]} onPress={() => deleteBlock(blk.id)}>
+                          <Text style={s.blkBtnDelText}>删</Text>
+                        </Pressable>
+                      )}
                     </View>
                   </View>
-                ) : blk.type === 'details' ? (
-                  <View>
-                    <View style={s.detailsHead}>
+
+                  {/* 块体内容 */}
+                  {blk.type === 'heading' ? (
+                    <View style={s.headingWrap}>
+                      <View style={s.headingLevelRow}>
+                        {HEADING_LEVELS.map((lv) => {
+                          const on = (blk.level ?? 2) === lv;
+                          return (
+                            <Pressable
+                              key={lv}
+                              style={[s.lvChip, on && s.lvChipActive]}
+                              onPress={() => updateBlock(blk.id, { level: lv })}
+                            >
+                              <Text style={[s.lvChipText, on && s.lvChipTextActive]}>H{lv}</Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                      <View style={s.headingInputRow}>
+                        {headingNumbers[blk.id] ? (
+                          <Text
+                            style={[
+                              s.headingNumPreview,
+                              { fontSize: HEADING_FONT_SIZES[blk.level ?? 2] },
+                            ]}
+                          >
+                            {headingNumbers[blk.id]}
+                          </Text>
+                        ) : null}
+                        <TextInput
+                          style={[
+                            s.headingInput,
+                            { fontSize: HEADING_FONT_SIZES[blk.level ?? 2] },
+                          ]}
+                          value={blk.content}
+                          onFocus={() => {
+                            activeBlockIdRef.current = blk.id;
+                          }}
+                          onChangeText={(v) => updateBlock(blk.id, { content: v })}
+                          placeholder={`输入 H${blk.level ?? 2} 标题文字…`}
+                          placeholderTextColor={colors.textLight}
+                        />
+                      </View>
+                    </View>
+                  ) : blk.type === 'math' ? (
+                    <MathBlockCard
+                      content={blk.content}
+                      onFocus={() => {
+                        activeBlockIdRef.current = blk.id;
+                      }}
+                      onChange={(v) => updateBlock(blk.id, { content: v })}
+                      onOpenSymbols={() => {
+                        activeBlockIdRef.current = blk.id;
+                        setSymbolsVisible(true);
+                      }}
+                    />
+                  ) : blk.type === 'hr' ? (
+                    <View style={s.hrLine} />
+                  ) : blk.type === 'image' ? (
+                    <View style={s.imgBlock}>
+                      {(() => {
+                        const uri = resolveImagePreviewUrl(blk.content, effectiveDir);
+                        return uri ? (
+                          <Image source={{ uri }} style={s.imgPreview} resizeMode="contain" />
+                        ) : null;
+                      })()}
+                      <Text style={s.imgPathText} numberOfLines={1}>
+                        路径：{blk.content}
+                      </Text>
                       <TextInput
-                        style={[s.inlineField, { flex: 1, marginBottom: 0 }]}
+                        style={s.inlineField}
                         value={blk.title ?? ''}
                         onChangeText={(v) => updateBlock(blk.id, { title: v })}
-                        placeholder="折叠块标题"
+                        placeholder="图片描述 (alt)"
                         placeholderTextColor={colors.textLight}
                       />
-                      <Pressable
-                        style={s.blkBtn}
-                        onPress={() =>
-                          setCollapsedDetails((prev) => ({ ...prev, [blk.id]: !prev[blk.id] }))
-                        }
-                      >
-                        <Text style={s.blkBtnText}>
-                          {collapsedDetails[blk.id] ? '展开' : '收起'}
-                        </Text>
-                      </Pressable>
+                      <View style={s.widthRow}>
+                        {WIDTH_PRESETS.map((w) => {
+                          const active = (blk.width || '') === w;
+                          return (
+                            <Pressable
+                              key={w || 'auto'}
+                              style={[s.widthChip, active && s.widthChipActive]}
+                              onPress={() => updateBlock(blk.id, { width: w })}
+                            >
+                              <Text style={[s.widthChipText, active && s.widthChipTextActive]}>
+                                {w || '原图'}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                        <Pressable
+                          style={s.rePickBtn}
+                          onPress={() => {
+                            setAssetTargetBlockId(blk.id);
+                            setAssetPickerVisible(true);
+                          }}
+                        >
+                          <Text style={s.rePickText}>更换资产</Text>
+                        </Pressable>
+                      </View>
                     </View>
-                    {!collapsedDetails[blk.id] && (
+                  ) : blk.type === 'details' ? (
+                    <View>
+                      <View style={s.detailsHead}>
+                        <TextInput
+                          style={[s.inlineField, { flex: 1, marginBottom: 0 }]}
+                          value={blk.title ?? ''}
+                          onChangeText={(v) => updateBlock(blk.id, { title: v })}
+                          placeholder="折叠块标题"
+                          placeholderTextColor={colors.textLight}
+                        />
+                        <Pressable
+                          style={s.blkBtn}
+                          onPress={() =>
+                            setCollapsedDetails((prev) => ({ ...prev, [blk.id]: !prev[blk.id] }))
+                          }
+                        >
+                          <Text style={s.blkBtnText}>
+                            {collapsedDetails[blk.id] ? '展开' : '收起'}
+                          </Text>
+                        </Pressable>
+                      </View>
+                      {!collapsedDetails[blk.id] && (
+                        <TextInput
+                          style={s.blockInput}
+                          value={blk.content}
+                          onChangeText={(v) => updateBlock(blk.id, { content: v })}
+                          placeholder="填写折叠块内部内容…"
+                          placeholderTextColor={colors.textLight}
+                          multiline
+                          scrollEnabled={false}
+                          textAlignVertical="top"
+                        />
+                      )}
+                    </View>
+                  ) : blk.type === 'code' ? (
+                    <View>
                       <TextInput
-                        style={s.blockInput}
+                        style={s.inlineField}
+                        value={blk.title ?? ''}
+                        onChangeText={(v) => updateBlock(blk.id, { title: v })}
+                        placeholder="语言（如 js / python / html）"
+                        placeholderTextColor={colors.textLight}
+                        autoCapitalize="none"
+                      />
+                      <TextInput
+                        style={[s.blockInput, s.monoInput]}
                         value={blk.content}
                         onChangeText={(v) => updateBlock(blk.id, { content: v })}
-                        placeholder="填写折叠块内部内容…"
+                        placeholder="输入代码…"
                         placeholderTextColor={colors.textLight}
                         multiline
                         scrollEnabled={false}
                         textAlignVertical="top"
+                        autoCapitalize="none"
+                        autoCorrect={false}
                       />
-                    )}
-                  </View>
-                ) : blk.type === 'code' ? (
-                  <View>
-                    <TextInput
-                      style={s.inlineField}
-                      value={blk.title ?? ''}
-                      onChangeText={(v) => updateBlock(blk.id, { title: v })}
-                      placeholder="语言（如 js / python / html）"
-                      placeholderTextColor={colors.textLight}
-                      autoCapitalize="none"
+                    </View>
+                  ) : (
+                    /* 正文块 / 蓝框 / 灰引 / 红警 / Callout：使用内联附着脚注组件 */
+                    <InlineFootnoteText
+                      content={blk.content}
+                      footnotes={footnotes}
+                      allowFootnotes={!isKnowledge}
+                      italic={blk.type === 'quote-box'}
+                      placeholder={
+                        blk.type === 'text'
+                          ? isKnowledge
+                            ? '撰写词条正文段（支持行内公式 $...$）…'
+                            : '撰写正文段落（长段可点右上「光标拆 / 拆段」，工具栏点「插脚注」自动附着小块）…'
+                          : `填写${meta.label}内容…`
+                      }
+                      autoExpandFn={autoExpandFn?.blockId === blk.id ? autoExpandFn.num : null}
+                      onClearAutoExpand={() => setAutoExpandFn(null)}
+                      onFocus={() => {
+                        activeBlockIdRef.current = blk.id;
+                      }}
+                      onSelectionOffset={(st, en) => {
+                        activeBlockIdRef.current = blk.id;
+                        blockSelRef.current[blk.id] = { start: st, end: en };
+                      }}
+                      onChangeContent={(v) => updateBlock(blk.id, { content: v })}
+                      onUpdateFootnoteText={handleUpdateFootnoteText}
+                      onDeleteFootnote={handleDeleteFootnote}
+                      onMoveFootnoteCommit={(v) => updateBlock(blk.id, { content: v }, true)}
+                      onDragLockScroll={setFnDragLockScroll}
                     />
-                    <TextInput
-                      style={[s.blockInput, s.monoInput]}
-                      value={blk.content}
-                      onChangeText={(v) => updateBlock(blk.id, { content: v })}
-                      placeholder="输入代码…"
-                      placeholderTextColor={colors.textLight}
-                      multiline
-                      scrollEnabled={false}
-                      textAlignVertical="top"
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                    />
-                  </View>
-                ) : (
-                  <TextInput
-                    style={[
-                      s.blockInput,
-                      blk.type === 'quote-box' && { fontStyle: 'italic' },
-                    ]}
-                    value={blk.content}
-                    onFocus={() => {
-                      activeBlockIdRef.current = blk.id;
-                    }}
-                    onSelectionChange={(e) => {
-                      activeBlockIdRef.current = blk.id;
-                      blockSelRef.current[blk.id] = {
-                        start: e.nativeEvent.selection.start,
-                        end: e.nativeEvent.selection.end,
-                      };
-                    }}
-                    onChangeText={(v) => updateBlock(blk.id, { content: v })}
-                    placeholder={
-                      blk.type === 'text'
-                        ? isKnowledge
-                          ? '撰写词条文本段（## 概述 / ## 详细说明 / ## 历史）…'
-                          : '撰写正文段落（支持 Markdown 与行内公式 $...$）…'
-                        : `填写${meta.label}内容…`
-                    }
-                    placeholderTextColor={colors.textLight}
-                    multiline
-                    scrollEnabled={false}
-                    textAlignVertical="top"
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                  />
-                )}
-
-                {/* 可交互脚注胶囊（点击编辑内容 / 删除并动态重排后续序号） */}
-                {!isKnowledge && fnRefs.length > 0 && (
-                  <View style={s.fnRow}>
-                    {fnRefs.map((n) => {
-                      const fnVal = (footnotes[n - 1] || '').trim();
-                      return (
-                        <View key={n} style={s.fnPill}>
-                          <Pressable onPress={() => openEditFootnote(n)}>
-                            <Text style={s.fnPillText} numberOfLines={1}>
-                              [{n}] {fnVal || '点此填写脚注'}
-                            </Text>
-                          </Pressable>
-                          <Pressable
-                            style={s.fnDelBtn}
-                            onPress={() => handleDeleteFootnote(n)}
-                            accessibilityLabel={`删除脚注 ${n}`}
-                          >
-                            <Text style={s.fnDelText}>×</Text>
-                          </Pressable>
-                        </View>
-                      );
-                    })}
-                  </View>
-                )}
-              </View>
+                  )}
+                </Animated.View>
+                {showDropAfter && <View style={s.dropIndicator} />}
+              </React.Fragment>
             );
           })}
 
-          <Pressable
-            style={s.addBlockBtn}
-            onPress={() => {
-              const nb: EditorBlock = { id: nextBlockId(), type: 'text', content: '' };
-              activeBlockIdRef.current = nb.id;
-              commitBlocks([...blocks, nb]);
-            }}
-          >
-            <Text style={s.addBlockText}>+ 添加正文段落</Text>
-          </Pressable>
+          {/* 底部快捷添加区 */}
+          <View style={s.quickAddRow}>
+            <Pressable
+              style={s.addBlockBtn}
+              onPress={() => {
+                const nb: EditorBlock = { id: nextBlockId(), type: 'text', content: '' };
+                activeBlockIdRef.current = nb.id;
+                commitBlocks([...blocks, nb]);
+              }}
+            >
+              <Text style={s.addBlockText}>+ 正文段</Text>
+            </Pressable>
+            <Pressable
+              style={s.addBlockBtn}
+              onPress={() => {
+                const nb: EditorBlock = { id: nextBlockId(), type: 'heading', level: 2, content: '' };
+                activeBlockIdRef.current = nb.id;
+                commitBlocks([...blocks, nb]);
+              }}
+            >
+              <Text style={s.addBlockText}>+ 标题块</Text>
+            </Pressable>
+            <Pressable
+              style={s.addBlockBtn}
+              onPress={() => {
+                const nb: EditorBlock = { id: nextBlockId(), type: 'math', content: '' };
+                activeBlockIdRef.current = nb.id;
+                commitBlocks([...blocks, nb]);
+              }}
+            >
+              <Text style={s.addBlockText}>+ 公式块</Text>
+            </Pressable>
+          </View>
         </ScrollView>
       )}
 
-      {/* 底部字数统计（排除语法壳、占位符与 [^n] 标记） */}
+      {/* 底部作者实写字数统计 */}
       <Text style={s.counter}>
         正文 {wordStats.bodyChars} 字
         {wordStats.footnoteChars > 0 ? ` · 脚注 ${wordStats.footnoteChars} 字 · 共 ${wordStats.totalChars} 字` : ''}
       </Text>
 
-      {/* 资产与图片索引弹窗（任务 7） */}
+      {/* 资产与图片索引弹窗 */}
       <AssetPickerModal
         visible={assetPickerVisible}
         currentDir={effectiveDir}
@@ -945,47 +1234,6 @@ export function MarkdownEditor({
         }}
         onSelect={handleAssetSelected}
       />
-
-      {/* 行内脚注编辑弹窗（任务 5） */}
-      <Modal
-        visible={editingFootnoteIdx !== null}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setEditingFootnoteIdx(null)}
-      >
-        <View style={s.modalOverlay}>
-          <View style={s.modalPanel}>
-            <View style={s.modalHead}>
-              <Text style={s.modalTitle}>编辑脚注 [{editingFootnoteIdx}]</Text>
-              {editingFootnoteIdx !== null && (
-                <Pressable
-                  style={s.delNoteLink}
-                  onPress={() => handleDeleteFootnote(editingFootnoteIdx)}
-                >
-                  <Text style={s.delNoteLinkText}>删除并重排序号</Text>
-                </Pressable>
-              )}
-            </View>
-            <TextInput
-              style={s.fnModalInput}
-              value={footnoteDraftText}
-              onChangeText={setFootnoteDraftText}
-              placeholder="输入脚注解释内容（计入作者字数）…"
-              placeholderTextColor={colors.textLight}
-              multiline
-              autoFocus
-            />
-            <View style={s.fnModalBtns}>
-              <Pressable style={[s.closeBtn, { flex: 1, marginTop: 0 }]} onPress={() => setEditingFootnoteIdx(null)}>
-                <Text style={s.closeBtnText}>取消</Text>
-              </Pressable>
-              <Pressable style={[s.saveFnBtn, { flex: 1 }]} onPress={saveFootnoteEdit}>
-                <Text style={s.saveFnBtnText}>保存脚注</Text>
-              </Pressable>
-            </View>
-          </View>
-        </View>
-      </Modal>
 
       {/* 模板选择菜单弹窗 */}
       <Modal
@@ -1042,7 +1290,7 @@ export function MarkdownEditor({
         </View>
       </Modal>
 
-      {/* 数学符号面板 */}
+      {/* 数学符号与矩阵快捷面板 */}
       <Modal
         visible={symbolsVisible}
         transparent
@@ -1051,7 +1299,7 @@ export function MarkdownEditor({
       >
         <View style={s.modalOverlay}>
           <View style={s.modalPanel}>
-            <Text style={s.modalTitle}>数学符号</Text>
+            <Text style={s.modalTitle}>数学符号与矩阵</Text>
             <ScrollView style={s.modalScroll} keyboardShouldPersistTaps="handled">
               {SYMBOL_GROUPS.map((g) => (
                 <View key={g.title}>
@@ -1105,7 +1353,6 @@ const createStyles = (COLORS: Palette) =>
     },
     toolBtnMode: { borderColor: COLORS.accent, backgroundColor: COLORS.bgMuted },
     toolBtnTemplates: { borderColor: COLORS.accent, backgroundColor: COLORS.infoBg },
-    toolBtnFootnote: { borderColor: COLORS.border, backgroundColor: COLORS.bg },
     toolBtnSection: { borderColor: COLORS.accent, backgroundColor: COLORS.bgMuted },
     toolBtnSymbols: { borderColor: COLORS.border, backgroundColor: COLORS.bg },
     toolText: { fontSize: 13, color: COLORS.text, fontWeight: '500' },
@@ -1133,6 +1380,28 @@ const createStyles = (COLORS: Palette) =>
       backgroundColor: COLORS.bg,
       padding: SPACING.sm,
     },
+    blockCardDragging: {
+      zIndex: 99,
+      elevation: 6,
+      borderColor: COLORS.accent,
+      borderWidth: 2,
+      opacity: 0.96,
+    },
+    dropIndicator: {
+      height: 3,
+      backgroundColor: COLORS.accent,
+      marginVertical: 2,
+    },
+    cardHeading: {
+      borderLeftWidth: 4,
+      borderLeftColor: COLORS.accent,
+      backgroundColor: COLORS.bgSubtle,
+    },
+    cardMath: {
+      borderLeftWidth: 4,
+      borderLeftColor: COLORS.accent,
+      backgroundColor: COLORS.bg,
+    },
     cardBlue: {
       borderLeftWidth: 4,
       borderLeftColor: COLORS.accent,
@@ -1157,7 +1426,33 @@ const createStyles = (COLORS: Palette) =>
       flexDirection: 'row',
       justifyContent: 'space-between',
       alignItems: 'center',
-      marginBottom: 4,
+      marginBottom: 6,
+      gap: 6,
+    },
+    blockHeaderLeft: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+    },
+    dragHandle: {
+      paddingHorizontal: 7,
+      paddingVertical: 2,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      backgroundColor: COLORS.bgSubtle,
+    },
+    dragHandleActive: {
+      borderColor: COLORS.accent,
+      backgroundColor: COLORS.accent,
+    },
+    dragHandleText: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: COLORS.textLight,
+      letterSpacing: -1,
+    },
+    dragHandleTextActive: {
+      color: '#fff',
     },
     blockBadge: {
       fontSize: 11,
@@ -1165,7 +1460,7 @@ const createStyles = (COLORS: Palette) =>
       color: COLORS.textLight,
       letterSpacing: 0.4,
     },
-    blockActions: { flexDirection: 'row', gap: 4 },
+    blockActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 4, justifyContent: 'flex-end' },
     blkBtn: {
       borderWidth: 1,
       borderColor: COLORS.border,
@@ -1173,10 +1468,39 @@ const createStyles = (COLORS: Palette) =>
       paddingVertical: 2,
       backgroundColor: COLORS.bgSubtle,
     },
+    blkBtnSplit: {
+      borderColor: COLORS.accent,
+      backgroundColor: COLORS.infoBg,
+    },
+    blkBtnSplitText: {
+      fontSize: 11,
+      color: COLORS.accent,
+      fontWeight: '600',
+    },
     blkBtnDisabled: { opacity: 0.35 },
     blkBtnText: { fontSize: 11, color: COLORS.textSecondary, fontWeight: '600' },
     blkBtnDel: { borderColor: COLORS.danger },
     blkBtnDelText: { fontSize: 11, color: COLORS.danger, fontWeight: '600' },
+    headingWrap: { gap: 6 },
+    headingLevelRow: { flexDirection: 'row', gap: 5 },
+    lvChip: {
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      backgroundColor: COLORS.bg,
+      paddingHorizontal: 8,
+      paddingVertical: 2,
+    },
+    lvChipActive: { borderColor: COLORS.accent, backgroundColor: COLORS.accent },
+    lvChipText: { fontSize: 11.5, fontWeight: '700', color: COLORS.textSecondary },
+    lvChipTextActive: { color: '#fff' },
+    headingInputRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+    headingNumPreview: { fontWeight: '700', color: COLORS.accent },
+    headingInput: {
+      flex: 1,
+      fontWeight: '700',
+      color: COLORS.text,
+      paddingVertical: 3,
+    },
     blockInput: {
       fontSize: FONT.size,
       lineHeight: FONT.lineHeight,
@@ -1237,33 +1561,12 @@ const createStyles = (COLORS: Palette) =>
       backgroundColor: COLORS.infoBg,
     },
     rePickText: { fontSize: 11, color: COLORS.accent, fontWeight: '600' },
-    fnRow: {
+    quickAddRow: {
       flexDirection: 'row',
-      flexWrap: 'wrap',
-      gap: 6,
-      marginTop: SPACING.xs,
-      paddingTop: SPACING.xs,
-      borderTopWidth: 1,
-      borderColor: COLORS.border,
+      gap: SPACING.xs,
     },
-    fnPill: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      borderWidth: 1,
-      borderColor: COLORS.accent,
-      backgroundColor: COLORS.infoBg,
-      paddingLeft: 8,
-      maxWidth: '100%',
-    },
-    fnPillText: {
-      fontSize: 12,
-      color: COLORS.accent,
-      paddingVertical: 3,
-      maxWidth: 210,
-    },
-    fnDelBtn: { paddingHorizontal: 7, paddingVertical: 3 },
-    fnDelText: { fontSize: 14, color: COLORS.danger, fontWeight: '700' },
     addBlockBtn: {
+      flex: 1,
       borderWidth: 1,
       borderStyle: 'dashed',
       borderColor: COLORS.border,
@@ -1271,7 +1574,7 @@ const createStyles = (COLORS: Palette) =>
       alignItems: 'center',
       backgroundColor: COLORS.bgSubtle,
     },
-    addBlockText: { fontSize: 13, color: COLORS.textSecondary, fontWeight: '600' },
+    addBlockText: { fontSize: 12.5, color: COLORS.textSecondary, fontWeight: '600' },
     counter: {
       textAlign: 'right',
       fontSize: 12,
@@ -1308,31 +1611,6 @@ const createStyles = (COLORS: Palette) =>
       backgroundColor: COLORS.infoBg,
     },
     manageLinkText: { fontSize: 12, color: COLORS.accent, fontWeight: '600' },
-    delNoteLink: {
-      paddingVertical: 4,
-      paddingHorizontal: 8,
-      borderWidth: 1,
-      borderColor: COLORS.danger,
-    },
-    delNoteLinkText: { fontSize: 12, color: COLORS.danger, fontWeight: '600' },
-    fnModalInput: {
-      borderWidth: 1,
-      borderColor: COLORS.border,
-      backgroundColor: COLORS.bgSubtle,
-      color: COLORS.text,
-      padding: SPACING.sm,
-      minHeight: 90,
-      fontSize: 14,
-      textAlignVertical: 'top',
-      marginBottom: SPACING.sm,
-    },
-    fnModalBtns: { flexDirection: 'row', gap: SPACING.sm },
-    saveFnBtn: {
-      backgroundColor: COLORS.accent,
-      padding: SPACING.sm + 2,
-      alignItems: 'center',
-    },
-    saveFnBtnText: { fontSize: 14, color: '#fff', fontWeight: '600' },
     modalScroll: { maxHeight: 380 },
     templateCard: {
       borderWidth: 1,
