@@ -66,6 +66,8 @@ export interface ArticleFormData {
   isNews: boolean;
   /** 隐藏文章：不同步 library.html 与新闻等公开列表，仅加入站内搜索数据（只能通过查找按钮找到） */
   hidden: boolean;
+  /** 预览上线（预上传）：静默上传至 library/prelaunch/，不进新闻与主列表，仅展示在预上传子页面，可继续撰写或确认上线 */
+  prelaunch?: boolean;
 }
 
 export interface RepoContentItem {

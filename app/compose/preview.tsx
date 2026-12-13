@@ -20,7 +20,7 @@ import { HtmlPreview } from '../../src/components/HtmlPreview';
 import { useComposeStore } from '../../src/store/compose-store';
 import { useConfigStore } from '../../src/store/config-store';
 import { useDraftsStore } from '../../src/store/drafts-store';
-import { getFile, putFile } from '../../src/lib/github-client';
+import { getFile, putFile, deleteFile } from '../../src/lib/github-client';
 import { buildPreviewHtml, getSiteCss, PREVIEW_BASE_URL } from '../../src/lib/site-style';
 import { validateArticleHtml, validateKnowledgeHtml } from '../../src/templates/validators';
 import { generateKnowledgeEntryHtml, KNOWLEDGE_CATEGORIES } from '../../src/templates/knowledge-entry';
@@ -37,6 +37,12 @@ import {
   removeFromNavigatorHtml,
 } from '../../src/lib/article-sync';
 import { removeLatestArticleBanner, removeNewsItem, syncLatestArticleBanner, syncNewsSections } from '../../src/lib/news-sync';
+import {
+  PRELAUNCH_INDEX_PATH,
+  removeFromPrelaunchIndex,
+  uploadArticleToPrelaunch,
+} from '../../src/lib/prelaunch';
+import { usePrelaunchStore } from '../../src/store/prelaunch-store';
 import { SPACING, useTheme, type Palette } from '../../src/theme';
 
 export function PreviewScreen() {
@@ -134,9 +140,22 @@ export function PreviewScreen() {
     ]);
   };
 
-  /** 文章（含新闻 / 隐藏文章）：上传页面 + 搜索数据 + library.html 列表 + 新闻板块同步 */
+  /** 文章（含预上线 / 新闻 / 隐藏文章）：上传页面 + 搜索数据 + library.html 列表 + 新闻板块同步 */
   const uploadArticle = async (): Promise<string[]> => {
     if (!generatedHtml) return [];
+    const prelaunchSourcePath = useComposeStore.getState().prelaunchSourcePath;
+
+    // 0. 预览上线分支：只静默写 library/prelaunch/ 与 prelaunch/index.html，不动主列表/新闻/搜索
+    if (form.prelaunch) {
+      const res = await uploadArticleToPrelaunch({
+        form,
+        tagColors: useConfigStore.getState().tagColors,
+        existingSourcePath: prelaunchSourcePath,
+      });
+      setUploadStatus('done', undefined, res.filePath);
+      return res.steps;
+    }
+
     const title = form.title.trim();
     const titleEn = form.titleEn.trim();
     const fileSlug = toCamelCaseFileSlug(titleEn) || titleEn;
@@ -314,6 +333,47 @@ export function PreviewScreen() {
       });
       steps.push(...newsSteps);
     }
+
+    // 6. 若是从预上线文章转正式发布（关闭了 prelaunch），自动清理旧 prelaunch 文件与索引，并记入回退历史
+    if (prelaunchSourcePath) {
+      try {
+        const preFile = await getFile(prelaunchSourcePath);
+        await deleteFile(prelaunchSourcePath, {
+          sha: preFile.sha,
+          message: `正式发布清理预上线文件：${title}（移动端 App）`,
+        });
+        steps.push(`已移出预上线目录：${prelaunchSourcePath}`);
+      } catch {
+        // 忽略已不存在的预上线文件
+      }
+      try {
+        const idxFile = await getFile(PRELAUNCH_INDEX_PATH);
+        const updatedIdx = removeFromPrelaunchIndex(
+          idxFile.content,
+          prelaunchSourcePath.split('/').pop() || `${fileSlug}.html`,
+        );
+        if (updatedIdx !== idxFile.content) {
+          await putFile(PRELAUNCH_INDEX_PATH, updatedIdx, {
+            sha: idxFile.sha,
+            message: `正式发布移除预上线列表：${title}（移动端 App）`,
+          });
+          steps.push('已从预上线子页移除条目');
+        }
+      } catch {
+        // 忽略
+      }
+      await usePrelaunchStore.getState().upsertRecord({
+        id: fileSlug,
+        fileSlug,
+        title,
+        titleEn: fileSlug,
+        categoryKey: category.key,
+        isNews: Boolean(form.isNews),
+        status: 'published',
+        prelaunchPath: prelaunchSourcePath,
+        publishedPath: filePath,
+      });
+    }
     return steps;
   };
 
@@ -386,20 +446,24 @@ export function PreviewScreen() {
       return;
     }
 
-    const filePath = `library/${category.dir}/${fileSlug}.html`;
-    const posterPath = form.isNews && newsKind === 'poster' && posterBase64
+    const filePath = form.prelaunch
+      ? `library/prelaunch/${fileSlug}.html`
+      : `library/${category.dir}/${fileSlug}.html`;
+    const posterPath = !form.prelaunch && form.isNews && newsKind === 'poster' && posterBase64
       ? `image/poster/${fileSlug}.png`
       : null;
-    const confirmMsg = form.hidden
-      ? `分类：${category.label}（隐藏）\n将创建/更新文件：\n${filePath}\n\n隐藏文章：不显示在 library.html 列表与新闻，仅加入站内搜索数据。`
-      : form.isNews
-        ? `分类：${category.label}\n（在新闻板块展示：${newsKind === 'poster' ? '海报新闻' : '文字新闻'}）\n\n将执行：\n${posterPath ? `1. 上传海报 ${posterPath}\n` : ''}2. 上传文章 ${filePath}\n3. 更新主页新闻区 index.html\n4. 更新 news.html\n5. 更新英文主页 en/index.html\n6. 同步 library.html 文章列表`
-        : `分类：${category.label}\n将创建/更新文件：\n${filePath}\n\n并同步更新 library.html 文章列表与站内搜索数据。`;
+    const confirmMsg = form.prelaunch
+      ? `模式：预览上线（静默预上传）\n目标路径：${filePath}\n\n仅同步至「预上传文章」专用子页面（library/prelaunch/index.html），暂不进入主页新闻、最新文章、主列表与搜索；可在首页「预上线管理」随时继续撰写、正式上线或撤回。`
+      : form.hidden
+        ? `分类：${category.label}（隐藏）\n将创建/更新文件：\n${filePath}\n\n隐藏文章：不显示在 library.html 列表与新闻，仅加入站内搜索数据。`
+        : form.isNews
+          ? `分类：${category.label}\n（在新闻板块展示：${newsKind === 'poster' ? '海报新闻' : '文字新闻'}）\n\n将执行：\n${posterPath ? `1. 上传海报 ${posterPath}\n` : ''}2. 上传文章 ${filePath}\n3. 更新主页新闻区 index.html\n4. 更新 news.html\n5. 更新英文主页 en/index.html\n6. 同步 library.html 文章列表`
+          : `分类：${category.label}\n将创建/更新文件：\n${filePath}\n\n并同步更新 library.html 文章列表与站内搜索数据。`;
 
     runPublish({
-      alertTitle: '确认上传',
+      alertTitle: form.prelaunch ? '确认静默预上传' : '确认上传',
       alertMessage: confirmMsg,
-      confirmLabel: '上传',
+      confirmLabel: form.prelaunch ? '预上传' : '上传',
       commitLabel: '上传失败',
       run: uploadArticle,
     });
@@ -441,8 +505,10 @@ export function PreviewScreen() {
         <Text style={s.categoryHint}>
           {isKnowledge
             ? `知识分类：${knowledgeCat.label} → 上传至 knowledge-hall/categories/${form.knowledgeCategory}/（在撰写页的词条信息中修改） | 发布后同步 ${knowledgeCat.page} 词条列表`
-            : `文章分类：${category.label}（在元数据表单中修改）→ 上传至 library/${category.dir}/` +
-              `${form.isNews ? ` | 新闻形态：${newsKind === 'poster' ? '海报新闻' : '文字新闻'}` : ''}`}
+            : form.prelaunch
+              ? `预览上线（静默预上传）→ library/prelaunch/ | 原定上线分类：${category.label}${form.isNews ? '（正式上线时发新闻）' : ''}`
+              : `文章分类：${category.label}（在元数据表单中修改）→ 上传至 library/${category.dir}/` +
+                `${form.isNews ? ` | 新闻形态：${newsKind === 'poster' ? '海报新闻' : '文字新闻'}` : ''}`}
         </Text>
       </View>
 
@@ -461,7 +527,15 @@ export function PreviewScreen() {
           disabled={uploading || publishBusy}
         >
           <Text style={s.uploadBtnText}>
-            {uploading ? '上传中…' : publishBusy ? '等待中…' : isKnowledge ? '发布知识词条' : '上传到仓库'}
+            {uploading
+              ? '上传中…'
+              : publishBusy
+                ? '等待中…'
+                : isKnowledge
+                  ? '发布知识词条'
+                  : form.prelaunch
+                    ? '静默上传至预上线区'
+                    : '上传到仓库'}
           </Text>
         </Pressable>
       </View>

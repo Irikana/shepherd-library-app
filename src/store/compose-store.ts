@@ -34,6 +34,7 @@ export const defaultForm: ArticleFormData = {
   relatedEntries: '',
   isNews: false,
   hidden: false,
+  prelaunch: false,
 };
 
 /** 空白表单（每次调用重算创建日期与发布日期） */
@@ -51,6 +52,8 @@ interface ComposeState {
   form: ArticleFormData;
   /** 当前草稿 id（用于自动保存/恢复），null 表示无草稿上下文 */
   draftId: string | null;
+  /** 全球编辑来源：若本次从「预上线区」继续撰写，记录原路径（如 library/prelaunch/foo.html） */
+  prelaunchSourcePath: string | null;
   /** 各标签页的锁定状态（true = 只读防误触），默认均未锁定 */
   locked: { meta: boolean; body: boolean };
   /** 各标签页的滚动位置（contentOffsetY），切换时保留浏览进度 */
@@ -77,6 +80,8 @@ interface ComposeState {
   startNewKnowledge: () => void;
   /** 从草稿恢复表单（唯一「继续编辑」入口，必须带草稿 id） */
   loadDraft: (id: string, form: ArticleFormData) => void;
+  /** 从预上线区继续撰写 */
+  loadPrelaunch: (form: ArticleFormData, sourcePath: string) => void;
   /** 退出撰写会话：只清 draftId（草稿已落盘），保留表单便于返回预览页时继续查看 */
   endSession: () => void;
   /** 切换某个标签页的锁定状态 */
@@ -95,6 +100,7 @@ interface ComposeState {
 
 /** 会话级瞬态清空（表单之外的所有状态回到初始值） */
 const transientState = {
+  prelaunchSourcePath: null as string | null,
   locked: { meta: false, body: false },
   scrollPositions: { meta: 0, body: 0 },
   generatedHtml: null,
@@ -140,7 +146,7 @@ export const useComposeStore = create<ComposeState>((set) => ({
   startNewKnowledge: () =>
     set({ form: blankForm('knowledge'), draftId: newDraftId(), ...transientState }),
 
-  loadDraft: (id, form) =>
+    loadDraft: (id, form) =>
     set({
       draftId: id,
       // 清理历史遗留的「无」标签（0.0.12 起「无」不再是标签）；entryType 由调用方规范化后带入
@@ -150,6 +156,19 @@ export const useComposeStore = create<ComposeState>((set) => ({
         tags: (form.tags ?? []).filter((t) => t !== '无'),
       },
       ...transientState,
+    }),
+
+  loadPrelaunch: (form, sourcePath) =>
+    set({
+      draftId: newDraftId(),
+      form: {
+        ...defaultForm,
+        ...form,
+        prelaunch: true,
+        tags: (form.tags ?? []).filter((t) => t !== '无'),
+      },
+      ...transientState,
+      prelaunchSourcePath: sourcePath,
     }),
 
   endSession: () => set({ draftId: null, ...transientState }),

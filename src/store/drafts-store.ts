@@ -27,7 +27,7 @@ export function articleFormEdited(form: ArticleFormData): boolean {
   ) return true;
   if ((form.tags?.length ?? 0) > 0) return true;
   if ((form.footnotes ?? []).some((f) => f?.trim())) return true;
-  if (form.isNews || form.includeMathJax || form.hidden) return true;
+  if (form.isNews || form.includeMathJax || form.hidden || form.prelaunch) return true;
   if (form.articleType && form.articleType !== defaultForm.articleType) return true;
   if (form.category && form.category !== defaultForm.category) return true;
   if (form.knowledgeCategory && form.knowledgeCategory !== defaultForm.knowledgeCategory) return true;

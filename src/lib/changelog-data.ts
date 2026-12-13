@@ -2179,5 +2179,63 @@ export const CHANGELOG_DATA: ChangelogEntry[] = [
         "text": "tag `v0.0.25`。"
       }
     ]
+  },
+  {
+    "key": "0.0.26",
+    "title": "0.0.26（2026-12-13）",
+    "blocks": [
+      {
+        "kind": "version",
+        "text": "0.0.26（2026-12-13）"
+      },
+      {
+        "kind": "section",
+        "text": "新增与改进"
+      },
+      {
+        "kind": "bullet",
+        "text": "**撰写与元数据接入「预览上线（静默预上传）」开关**："
+      },
+      {
+        "kind": "bullet",
+        "text": "`MetaForm` 新增「预览上线（静默预上传）」开关（与「隐藏文章」互斥）：开启后文章按 `library/prelaunch/` 目录深度生成并记录 `data-article-prelaunch=\"true\"`、原定分类与新闻意图。"
+      },
+      {
+        "kind": "bullet",
+        "text": "`compose/preview` 在预览上线模式下提供「静默上传至预上线区」：仅写入 `library/prelaunch/{slug}.html` 与专属预览子页 `library/prelaunch/index.html`，不动主页新闻、最新文章横幅、主要文章分类列表、`navigator.html` 与站内搜索。"
+      },
+      {
+        "kind": "bullet",
+        "text": "**独立「预上线管理」板块（`app/prelaunch.tsx` 与首页入口）**："
+      },
+      {
+        "kind": "bullet",
+        "text": "从 GitHub 实时拉取 `library/prelaunch/` 文章列表，支持「继续撰写」（优先无损还原 Markdown 进入块编辑器，复杂结构回退高级内容编辑器）、「预览阅读」（App 内套用网站样式实时渲染）、「确认上线」（选择目标正式分类及新闻展示选项，一键正式发布并全站同步）。"
+      },
+      {
+        "kind": "bullet",
+        "text": "**全面回退空间（保障万字长文不丢稿、可随时下架重修）**："
+      },
+      {
+        "kind": "bullet",
+        "text": "**预上线 → 退回草稿箱并撤除预上线**：自动将仓库中的预上线文章完整备份进本机 `草稿箱`，再从 `library/prelaunch/` 与预上线子页移除。"
+      },
+      {
+        "kind": "bullet",
+        "text": "**已正式上线 → 撤回至预上线状态**：支持在「预上线管理」最近正式上线列表及「内容编辑」（`editor.tsx`「退预上线」按钮）将已发布的文章从主页新闻、最新文章横幅、中英文 `library.html`、`navigator.html` 与站内搜索全部下架，无损迁回 `library/prelaunch/` 并自动适配目录相对路径深度。"
+      },
+      {
+        "kind": "section",
+        "text": "版本与构建"
+      },
+      {
+        "kind": "bullet",
+        "text": "版本号 `0.0.25` → `0.0.26`（`package.json` / `app.json` / `CHANGELOG-0.0.26.md` 三处同步），执行 `node scripts/gen-changelog.js` 重新生成内置更新日志数据。"
+      },
+      {
+        "kind": "bullet",
+        "text": "tag `v0.0.26`。"
+      }
+    ]
   }
 ];

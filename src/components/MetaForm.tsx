@@ -394,6 +394,25 @@ export function MetaForm({ extra, scrollPosition, onScroll }: MetaFormProps) {
 
       {/* 隐藏开关（仅文章：词条的公开列表由知识馆分类页承担） */}
       {!isKnowledge && (
+      <>
+      <View style={s.switchRow}>
+        <View style={{ flex: 1 }}>
+          <Text style={s.label}>预览上线（静默预上传）</Text>
+          <Text style={s.hint}>
+            开启后静默上传至「预上传文章」专用子页面（library/prelaunch/），不显示在主页新闻、最新文章与主文章列表，可在首页「预上线管理」继续撰写、确认上线或回退
+          </Text>
+        </View>
+        <Switch
+          value={Boolean(form.prelaunch)}
+          onValueChange={(v) => {
+            setField('prelaunch', v);
+            if (v && form.hidden) setField('hidden', false);
+          }}
+          trackColor={{ false: colors.border, true: colors.accent }}
+          disabled={lockedMeta}
+        />
+      </View>
+
       <View style={s.switchRow}>
         <View style={{ flex: 1 }}>
           <Text style={s.label}>隐藏文章</Text>
@@ -401,11 +420,15 @@ export function MetaForm({ extra, scrollPosition, onScroll }: MetaFormProps) {
         </View>
         <Switch
           value={form.hidden}
-          onValueChange={(v) => setField('hidden', v)}
+          onValueChange={(v) => {
+            setField('hidden', v);
+            if (v && form.prelaunch) setField('prelaunch', false);
+          }}
           trackColor={{ false: colors.border, true: colors.accent }}
           disabled={lockedMeta}
         />
       </View>
+      </>
       )}
 
       {/* 附加区块（如新闻发布页的新闻选项） */}

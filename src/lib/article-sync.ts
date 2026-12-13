@@ -123,6 +123,22 @@ export function insertSearchEntry(
 }
 
 /**
+ * 从 js/library-dynamic.js 的 Search.data 数组中移除指定 urlPath 的搜索条目（用于撤回预上线或下架文章）
+ */
+export function removeSearchEntry(js: string, urlPath: string): string {
+  const escapedPath = escapeJsString(urlPath);
+  const lines = js.split('\n');
+  const next = lines.filter(
+    (ln) =>
+      !(
+        ln.includes(`ROOT+'${urlPath}'`) ||
+        ln.includes(`ROOT+'${escapedPath}'`)
+      ),
+  );
+  return next.length === lines.length ? js : next.join('\n');
+}
+
+/**
  * 构建搜索关键词：中文标题 + 英文标题 + 文章性质 + 标签
  * 新闻文章自动加入「新闻」关键词
  */

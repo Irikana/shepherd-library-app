@@ -25,6 +25,7 @@ import {
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { putFile, getFile } from '../src/lib/github-client';
+import { rollbackPublishedToPrelaunch, PRELAUNCH_INDEX_PATH, insertIntoPrelaunchIndex } from '../src/lib/prelaunch';
 import { useEditorStore } from '../src/store/editor-store';
 import { useConfigStore } from '../src/store/config-store';
 import { updateArticleHtml } from '../src/lib/article-parser';
@@ -408,6 +409,9 @@ export default function EditorScreen() {
       setContent(saveContent);
     }
 
+    // 若为预上线文章，保存后顺带同步预上线子页面展示标题
+    const shouldSyncPrelaunchTitle = !isNew && targetPath.startsWith('library/prelaunch/') && isArticle && metadata?.title;
+
     setSaving(true);
     try {
       await putFile(targetPath, saveContent, {
@@ -429,6 +433,23 @@ export default function EditorScreen() {
         });
         syncOk.push(...result.ok);
         syncFail.push(...result.fail);
+      }
+
+      if (shouldSyncPrelaunchTitle && metadata) {
+        try {
+          const idxRes = await getFile(PRELAUNCH_INDEX_PATH);
+          const fn = targetPath.split('/').pop() || '';
+          const updatedIdx = insertIntoPrelaunchIndex(idxRes.content, fn, metadata.title);
+          if (updatedIdx !== idxRes.content) {
+            await putFile(PRELAUNCH_INDEX_PATH, updatedIdx, {
+              sha: idxRes.sha,
+              message: `同步预上线子页标题：${metadata.title}`,
+            });
+            syncOk.push('已同步预上线子页标题');
+          }
+        } catch {
+          syncFail.push('预上线子页标题同步失败');
+        }
       }
 
       markSaved(targetPath, null);
@@ -510,6 +531,51 @@ export default function EditorScreen() {
     if (next === 'body') refreshBodyMarkdown();
   };
 
+  const isPrelaunchArticle = isArticle && !isNew && path.startsWith('library/prelaunch/');
+
+  /** 把当前已正式上线的文章一键撤回至预上线区（给回退空间） */
+  const handleMoveToPrelaunch = () => {
+    if (!path || isPrelaunchArticle) return;
+    const catDir = path.startsWith('library/')
+      ? path.slice('library/'.length).split('/').slice(0, -1).join('/')
+      : 'paper';
+    const categories = useConfigStore.getState().categories;
+    const targetCat: ArticleCategory =
+      categories.find((c) => c.dir === catDir) ??
+      ARTICLE_CATEGORIES.find((c) => c.dir === catDir) ??
+      categories[0];
+    const title = metadata?.title || name || path;
+    Alert.alert(
+      '退回预上线状态',
+      `将把「${title}」从主页新闻、最新文章横幅、library.html、navigator.html 与站内搜索下架，迁回「预上传文章」子页面（library/prelaunch/），可随时继续撰写或再次上线。确定操作吗？`,
+      [
+        { text: '取消', style: 'cancel' },
+        {
+          text: '确认退回',
+          style: 'destructive',
+          onPress: async () => {
+            setSaving(true);
+            try {
+              const res = await rollbackPublishedToPrelaunch({
+                publishedPath: path,
+                targetCategory: targetCat,
+                tagColors: useConfigStore.getState().tagColors,
+                wasNews: Boolean(metadata?.tags.includes('新闻')),
+              });
+              setSaving(false);
+              Alert.alert('已退回预上线区', res.steps.join('\n'), [
+                { text: '前往预上线管理', onPress: () => router.replace('/prelaunch') },
+              ]);
+            } catch (err) {
+              setSaving(false);
+              Alert.alert('操作失败', (err as Error).message);
+            }
+          },
+        },
+      ],
+    );
+  };
+
   const hasChanges = dirty || metadataDirty || isNew;
 
   return (
@@ -549,6 +615,25 @@ export default function EditorScreen() {
                 {tabLocked ? '⚿ 已锁定' : '⚿ 锁定'}
               </Text>
             </Pressable>
+          )}
+          {isPrelaunchArticle ? (
+            <Pressable
+              style={[s.lockBtn, s.newsBtn]}
+              onPress={() => router.push('/prelaunch')}
+              accessibilityLabel="预上线管理"
+            >
+              <Text style={[s.lockText, s.newsText]}>预上线</Text>
+            </Pressable>
+          ) : (
+            isArticle && !isNew && path.startsWith('library/') && (
+              <Pressable
+                style={[s.lockBtn, s.newsBtn]}
+                onPress={handleMoveToPrelaunch}
+                accessibilityLabel="退回预上线"
+              >
+                <Text style={[s.lockText, s.newsText]}>退预上线</Text>
+              </Pressable>
+            )
           )}
           {newsTarget && (
             <Pressable

@@ -149,6 +149,29 @@ export async function putFile(
   return { commitSha: data.commit?.sha };
 }
 
+/** 删除单个文件（Contents API DELETE，需带 sha） */
+export async function deleteFile(
+  path: string,
+  opts: { sha: string; message: string; branch?: string },
+): Promise<{ commitSha: string }> {
+  const body = {
+    message: opts.message,
+    sha: opts.sha,
+    branch: opts.branch || REPO_CONFIG.branch,
+  };
+  const res = await request(`${API_BASE}/contents/${encodePath(path)}`, {
+    method: 'DELETE',
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const msg = await parseError(res);
+    if (res.status === 404) throw new GitHubError(`文件已不存在（${path}）`, 404);
+    throw new GitHubError(`删除文件失败（${path}）：${msg}`, res.status);
+  }
+  const data = await res.json();
+  return { commitSha: data.commit?.sha };
+}
+
 // ──────────────────────────────────────────────
 // Git Data API — 低层操作（多文件原子提交用）
 // ──────────────────────────────────────────────

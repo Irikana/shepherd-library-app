@@ -8,6 +8,7 @@ import Constants from 'expo-constants';
 import { useAuthStore } from '../src/store/auth-store';
 import { useComposeStore } from '../src/store/compose-store';
 import { useDraftsStore } from '../src/store/drafts-store';
+import { usePrelaunchStore } from '../src/store/prelaunch-store';
 import { rateLimit } from '../src/lib/rate-limit';
 import { SPACING, useTheme, type Palette } from '../src/theme';
 import { PressFX } from '../src/components/PressFX';
@@ -58,6 +59,7 @@ export default function HomeScreen() {
   const s = createStyles(colors);
 
   const draftCount = useDraftsStore((st) => st.drafts.length);
+  const prelaunchCount = usePrelaunchStore((st) => st.remoteItems.length);
 
   const enterValues = useMemo(
     () => Array.from({ length: ENTER_MAX }, () => new Animated.Value(0)),
@@ -119,6 +121,13 @@ export default function HomeScreen() {
       href: '/drafts',
       enabled: true,
       badge: draftCount > 0 ? `${draftCount} 篇` : undefined,
+    },
+    {
+      title: '预上线管理',
+      desc: '管理静默预上传的长篇文章：预览阅读、继续撰写、确认正式上线，支持一键撤回预上线或退回草稿箱',
+      href: '/prelaunch',
+      enabled: true,
+      badge: prelaunchCount > 0 ? `${prelaunchCount} 篇` : undefined,
     },
     {
       title: '内容编辑',

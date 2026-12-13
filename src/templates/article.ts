@@ -172,6 +172,14 @@ export function generateArticleHtml(data: ArticleFormData, categoryDir = 'paper'
         </div>`);
   }
 
+  // prelaunch 标记（静默预上传时记录原定分类与新闻意图，便于正式上线与回退）
+  if (data.prelaunch) {
+    metaItems.push(`      <div class="article-meta-item" style="display:none" data-article-prelaunch="true" data-prelaunch-category="${escapeHtml(data.category || 'normal')}" data-prelaunch-news="${data.isNews ? 'true' : 'false'}">
+          <span class="article-meta-label">预上线状态：</span>
+          <span class="article-meta-value">预览上线中</span>
+        </div>`);
+  }
+
   // 录音文章追加录音时长
   if (data.articleType === '录音文章' && data.recordingDuration) {
     metaItems.push(`      <div class="article-meta-item">

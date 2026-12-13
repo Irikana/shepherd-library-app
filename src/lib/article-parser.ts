@@ -102,9 +102,13 @@ export function parseArticleMetadata(html: string, filePath: string): ArticleFor
   // MathJax
   const includeMathJax = html.includes('MathJax-script');
 
-  // 分类：从文件路径推断
-  let category = 'normal';
-  if (filePath.startsWith('library/')) {
+  // 分类：从文件路径推断（若位于预上线目录 library/prelaunch/，优先读取内嵌目标分类）
+  const prelaunchMetaMatch = html.match(
+    /data-article-prelaunch="true"[^>]*data-prelaunch-category="([^"]*)"[^>]*data-prelaunch-news="(true|false)"/,
+  );
+  const prelaunch = filePath.startsWith('library/prelaunch/') || html.includes('data-article-prelaunch="true"');
+  let category = prelaunchMetaMatch?.[1] || 'normal';
+  if (!filePath.startsWith('library/prelaunch/') && filePath.startsWith('library/')) {
     const subPath = filePath.slice('library/'.length);
     for (const c of ARTICLE_CATEGORIES) {
       if (subPath.startsWith(c.dir + '/')) {
@@ -114,8 +118,8 @@ export function parseArticleMetadata(html: string, filePath: string): ArticleFor
     }
   }
 
-  // 是否新闻：检查标签中是否有「新闻」
-  const isNews = tags.includes('新闻');
+  // 是否新闻：检查标签中是否有「新闻」或预上线内嵌新闻意图
+  const isNews = tags.includes('新闻') || prelaunchMetaMatch?.[2] === 'true';
 
   // 隐藏状态：从 data-article-hidden 属性读取（编辑已有文章时使用）
   const hidden = html.includes('data-article-hidden="true"');
@@ -146,6 +150,7 @@ export function parseArticleMetadata(html: string, filePath: string): ArticleFor
     relatedEntries: '',
     isNews,
     hidden,
+    prelaunch,
   };
 }
 
@@ -347,6 +352,21 @@ export function updateArticleHtml(html: string, form: ArticleFormData, tagColors
     result = result.replace(
       /\n\s*<div class="article-meta-item" style="display:none" data-article-hidden="true">[\s\S]*?<\/div>/,
       '',
+    );
+  }
+
+  // 8. 同步 prelaunch 标记（预览上线标记与原定分类/新闻意图）
+  result = result.replace(
+    /\n\s*<div class="article-meta-item" style="display:none" data-article-prelaunch="true"[^>]*>[\s\S]*?<\/div>/g,
+    '',
+  );
+  if (form.prelaunch) {
+    result = result.replace(
+      '<div class="article-meta">',
+      `<div class="article-meta">\n      <div class="article-meta-item" style="display:none" data-article-prelaunch="true" data-prelaunch-category="${escapeHtml(form.category || 'normal')}" data-prelaunch-news="${form.isNews ? 'true' : 'false'}">
+          <span class="article-meta-label">预上线状态：</span>
+          <span class="article-meta-value">预览上线中</span>
+        </div>`,
     );
   }
 

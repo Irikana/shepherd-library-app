@@ -7,12 +7,14 @@ import { useAuthStore } from '../src/store/auth-store';
 import { useSettingsStore } from '../src/store/settings-store';
 import { useDraftsStore } from '../src/store/drafts-store';
 import { useConfigStore } from '../src/store/config-store';
+import { usePrelaunchStore } from '../src/store/prelaunch-store';
 import { useTheme, type Palette } from '../src/theme';
 
 export default function RootLayout() {
   const { isAuthenticated, init } = useAuthStore();
   const settingsInit = useSettingsStore((s) => s.init);
   const draftsInit = useDraftsStore((s) => s.init);
+  const prelaunchInit = usePrelaunchStore((s) => s.init);
   const configLoad = useConfigStore((s) => s.load);
   const segments = useSegments();
   const router = useRouter();
@@ -23,8 +25,9 @@ export default function RootLayout() {
     init();
     settingsInit();
     draftsInit();
+    prelaunchInit();
     configLoad();
-  }, [init, settingsInit, draftsInit, configLoad]);
+  }, [init, settingsInit, draftsInit, prelaunchInit, configLoad]);
 
   // Auth Gate: 在 useEffect 中导航，避免渲染期 Redirect 导致
   // "Attempted to navigate before mounting Root Layout" 错误
@@ -81,6 +84,10 @@ export default function RootLayout() {
         <Stack.Screen
           name="drafts"
           options={{ title: '草稿箱' }}
+        />
+        <Stack.Screen
+          name="prelaunch"
+          options={{ title: '预上线文章管理' }}
         />
         <Stack.Screen
           name="updates"
