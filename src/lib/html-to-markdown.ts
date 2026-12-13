@@ -70,8 +70,12 @@ export function htmlToMarkdown(bodyHtml: string): string | null {
         const cls = node.getAttribute?.('class') ?? '';
         if (KEEP_HTML_NODES.has(n)) {
           if (n === 'DIV') {
-            // 仅保留带 class 的 div（视觉组件）；无 class 的普通 div 按默认 block 处理
-            return cls.length > 0;
+            // 文章渲染域外壳 .sl-md-article 透明拆包还原；仅保留视觉组件等带类名的 div
+            const tokens = cls.trim().split(/\s+/).filter(Boolean);
+            if (!tokens.length || tokens.every((t) => t === 'sl-md-article' || t === 'left-align')) {
+              return false;
+            }
+            return true;
           }
           return true;
         }

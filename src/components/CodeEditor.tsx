@@ -1,12 +1,21 @@
 // 代码/正文编辑器：可滚动的多行文本编辑
-// 滚动方案：外层 ScrollView 是唯一滚动容器，内部 TextInput 不限制高度（wrap 内容）、
-// 关闭自身滚动（scrollEnabled={false}）——从机制上避免 Android 上「TextInput 内部滚动
-// 与父级手势冲突」导致的"滑到底部"反馈，长文件（HTML/CSS/JS 等）可正常滑动浏览。
-// 任务 6：支持与 ReadOnlyText 双向同步滚动偏移（锁定滑动后解锁无缝跟进）。
-import React, { useEffect, useRef } from 'react';
-import { ScrollView, StyleSheet, TextInput } from 'react-native';
+// - 外层 ScrollView 唯一滚动容器 + keyboardShouldPersistTaps="always"，支持「键盘常驻」与手动「收起键盘」
+// - 焦点避让软键盘（clicked line / cursor 自动滚至屏幕焦点区）
+// - 集成 Undo / Redo（撤销与撤销撤销）
+// - 支持与 ReadOnlyText 双向同步滚动偏移（锁定滑动后解锁无缝跟进）
+import React, { useEffect, useRef, useState } from 'react';
+import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { ReadOnlyText } from './ReadOnlyText';
-import { SPACING, useTheme, type Palette } from '../theme';
+import { FONT, SPACING, useTheme, type Palette } from '../theme';
+import {
+  createHistoryState,
+  recordHistory,
+  redoHistory,
+  syncExternalSnapshot,
+  undoHistory,
+  type EditorHistoryState,
+} from '../lib/editor-history';
+import { useKeyboardFocusController } from '../lib/keyboard-focus';
 
 interface CodeEditorProps {
   value: string;
@@ -35,13 +44,36 @@ export function CodeEditor({
   const { colors } = useTheme();
   const s = createStyles(colors);
   const scrollRef = useRef<ScrollView>(null);
+  const inputRef = useRef<TextInput>(null);
   const localScrollRef = useRef(0);
   const restoredRef = useRef(false);
+  const [keepKeyboard, setKeepKeyboard] = useState(true);
+  const kbFocus = useKeyboardFocusController(scrollRef, localScrollRef);
+
+  const historyRef = useRef<EditorHistoryState>(createHistoryState({ value }));
+  const isApplyingHistoryRef = useRef(false);
+  const [historyMeta, setHistoryMeta] = useState({ canUndo: false, canRedo: false });
+
+  const syncHistoryFlags = () => {
+    const canUndo = historyRef.current.past.length > 0;
+    const canRedo = historyRef.current.future.length > 0;
+    setHistoryMeta((p) => (p.canUndo === canUndo && p.canRedo === canRedo ? p : { canUndo, canRedo }));
+  };
+
+  useEffect(() => {
+    if (isApplyingHistoryRef.current) {
+      isApplyingHistoryRef.current = false;
+      return;
+    }
+    if (value !== historyRef.current.present.value) {
+      historyRef.current = syncExternalSnapshot(historyRef.current, { value });
+      syncHistoryFlags();
+    }
+  }, [value]);
 
   const currentPos = scrollPosition ?? localScrollRef.current;
 
   useEffect(() => {
-    // 每次切换到可编辑态时，允许恢复到当前保存的滚动位置
     if (editable) restoredRef.current = false;
   }, [editable]);
 
@@ -59,8 +91,36 @@ export function CodeEditor({
     onScroll?.(y);
   };
 
-  // 锁定态：Android 上 editable=false 的 TextInput 连内部滚动都会失效，
-  // 改用只读分块视图——保留滑动浏览能力，且绝对无法编辑。
+  const handleUndo = () => {
+    const res = undoHistory(historyRef.current);
+    if (!res.restored) return;
+    historyRef.current = res.state;
+    syncHistoryFlags();
+    isApplyingHistoryRef.current = true;
+    onChangeText(res.restored.value);
+    if (keepKeyboard && kbFocus.kbVisibleRef.current) {
+      requestAnimationFrame(() => inputRef.current?.focus());
+    }
+  };
+
+  const handleRedo = () => {
+    const res = redoHistory(historyRef.current);
+    if (!res.restored) return;
+    historyRef.current = res.state;
+    syncHistoryFlags();
+    isApplyingHistoryRef.current = true;
+    onChangeText(res.restored.value);
+    if (keepKeyboard && kbFocus.kbVisibleRef.current) {
+      requestAnimationFrame(() => inputRef.current?.focus());
+    }
+  };
+
+  const handleDismissKeyboard = () => {
+    kbFocus.clearFocusedInput();
+    inputRef.current?.blur();
+    Keyboard.dismiss();
+  };
+
   if (!editable) {
     return (
       <ReadOnlyText
@@ -73,39 +133,135 @@ export function CodeEditor({
     );
   }
 
+  const bottomPad = kbFocus.keyboardVisible
+    ? Math.max(SPACING.xl + 48, Math.round(kbFocus.keyboardHeight * 0.55) + 96)
+    : SPACING.xl + 40;
+
   return (
-    <ScrollView
-      ref={scrollRef}
-      style={s.scrollArea}
-      contentContainerStyle={s.scrollContent}
-      keyboardShouldPersistTaps="always"
-      keyboardDismissMode="on-drag"
-      onLayout={restoreScroll}
-      onContentSizeChange={restoreScroll}
-      scrollEventThrottle={32}
-      onScroll={(e) => handleScroll(e.nativeEvent.contentOffset.y)}
-    >
-      <TextInput
-        style={[s.editor, mono ? s.mono : s.prose]}
-        value={value}
-        onChangeText={onChangeText}
-        placeholder={placeholder}
-        placeholderTextColor={colors.textLight}
-        multiline
-        textAlignVertical="top"
-        autoCapitalize="none"
-        autoCorrect={false}
-        autoFocus={autoFocus}
-        editable
-        scrollEnabled={false}
-        showSoftInputOnFocus
-      />
-    </ScrollView>
+    <View style={s.container}>
+      <View style={s.bar}>
+        <View style={s.leftGroup}>
+          <Pressable
+            style={[s.histBtn, !historyMeta.canUndo && s.btnDisabled]}
+            onPress={handleUndo}
+            disabled={!historyMeta.canUndo}
+          >
+            <Text style={s.histText}>↶ 撤销</Text>
+          </Pressable>
+          <Pressable
+            style={[s.histBtn, !historyMeta.canRedo && s.btnDisabled]}
+            onPress={handleRedo}
+            disabled={!historyMeta.canRedo}
+          >
+            <Text style={s.histText}>↷ 重做</Text>
+          </Pressable>
+        </View>
+        <View style={s.rightGroup}>
+          <Pressable
+            style={[s.kbBtn, keepKeyboard && s.kbBtnOn]}
+            onPress={() => setKeepKeyboard((v) => !v)}
+          >
+            <Text style={[s.kbText, keepKeyboard && s.kbTextOn]}>
+              {keepKeyboard ? '键盘常驻:开' : '键盘常驻:关'}
+            </Text>
+          </Pressable>
+          {kbFocus.keyboardVisible && (
+            <Pressable style={s.kbHideBtn} onPress={handleDismissKeyboard}>
+              <Text style={s.kbHideText}>▾ 收起</Text>
+            </Pressable>
+          )}
+        </View>
+      </View>
+
+      <ScrollView
+        ref={scrollRef}
+        style={s.scrollArea}
+        contentContainerStyle={[s.scrollContent, { paddingBottom: bottomPad }]}
+        keyboardShouldPersistTaps="always"
+        keyboardDismissMode={keepKeyboard ? 'none' : 'on-drag'}
+        onLayout={restoreScroll}
+        onContentSizeChange={restoreScroll}
+        onScrollBeginDrag={kbFocus.markManualScroll}
+        scrollEventThrottle={32}
+        onScroll={(e) => handleScroll(e.nativeEvent.contentOffset.y)}
+      >
+        <TextInput
+          ref={inputRef}
+          style={[s.editor, mono ? s.mono : s.prose]}
+          value={value}
+          onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
+          onFocus={() => kbFocus.notifyInputFocus({ node: inputRef.current, text: value, lineHeight: mono ? 21 : 24 })}
+          onSelectionChange={(e) =>
+            kbFocus.notifySelectionChange({
+              node: inputRef.current,
+              text: value,
+              selectionStart: e.nativeEvent.selection.start,
+              lineHeight: mono ? 21 : 24,
+            })
+          }
+          onChangeText={(t) => {
+            historyRef.current = recordHistory(historyRef.current, { value: t }, { kind: 'typing', targetKey: 'code' });
+            syncHistoryFlags();
+            onChangeText(t);
+          }}
+          placeholder={placeholder}
+          placeholderTextColor={colors.textLight}
+          multiline
+          textAlignVertical="top"
+          autoCapitalize="none"
+          autoCorrect={false}
+          autoFocus={autoFocus}
+          editable
+          scrollEnabled={false}
+          showSoftInputOnFocus
+        />
+      </ScrollView>
+    </View>
   );
 }
 
 const createStyles = (COLORS: Palette) =>
   StyleSheet.create({
+    container: { flex: 1 },
+    bar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: SPACING.sm,
+      paddingVertical: 4,
+      borderBottomWidth: 1,
+      borderColor: COLORS.border,
+      backgroundColor: COLORS.bgSubtle,
+    },
+    leftGroup: { flexDirection: 'row', gap: 6 },
+    rightGroup: { flexDirection: 'row', gap: 6 },
+    histBtn: {
+      borderWidth: 1,
+      borderColor: COLORS.accent,
+      backgroundColor: COLORS.infoBg,
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+    },
+    btnDisabled: { opacity: 0.38 },
+    histText: { fontSize: 11.5, color: COLORS.accent, fontWeight: '600' },
+    kbBtn: {
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      backgroundColor: COLORS.bg,
+      paddingHorizontal: 7,
+      paddingVertical: 3,
+    },
+    kbBtnOn: { borderColor: COLORS.accent, backgroundColor: COLORS.infoBg },
+    kbText: { fontSize: 11.5, color: COLORS.textLight, fontWeight: '600' },
+    kbTextOn: { color: COLORS.accent },
+    kbHideBtn: {
+      borderWidth: 1,
+      borderColor: COLORS.accent,
+      backgroundColor: COLORS.accent,
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+    },
+    kbHideText: { fontSize: 11.5, color: '#fff', fontWeight: '700' },
     scrollArea: { flex: 1 },
     scrollContent: { flexGrow: 1 },
     editor: {
@@ -118,7 +274,7 @@ const createStyles = (COLORS: Palette) =>
     mono: {
       fontSize: 14,
       lineHeight: 21,
-      fontFamily: 'monospace',
+      fontFamily: FONT.mono,
     },
     prose: {
       fontSize: 15,

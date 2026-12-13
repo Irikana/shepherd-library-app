@@ -241,7 +241,7 @@ function buildFooterMeta(form: ArticleFormData): string {
 /** MathJax 脚本块 */
 const MATHJAX_HEAD = `<script>
 MathJax = {
-  tex: { inlineMath: [['$', '$'], ['\\\\(', '\\\\)']], displayMath: [['$$', '$$'], ['\\\\[', '\\\\]']] },
+  tex: { inlineMath: [['$', '$'], ['\\\\(', '\\\\)']], displayMath: [['$$', '$$'], ['\\\\[', '\\\\]']], processEscapes: true },
   svg: { fontCache: 'global' }
 };
 </script>
@@ -528,7 +528,7 @@ function unwrapBodyRegion(region: string): { openTag: string; inner: string } | 
   if (!blocks || blocks.length === 0) return null;
   const divBlocks = blocks.filter((b) => b.kind === 'div') as Extract<(typeof blocks)[number], { kind: 'div' }>[];
   const otherBlocks = blocks.filter((b) => b.kind === 'other');
-  const isStructural = (openTag: string) => /\bclass="[^"]*\b(left-align|story-work)\b/.test(openTag);
+  const isStructural = (openTag: string) => /\bclass="[^"]*\b(left-align|story-work|sl-md-article)\b/.test(openTag);
   if (divBlocks.length > 0 && otherBlocks.length === 0) {
     const allStructural = divBlocks.every((b) => isStructural(b.openTag));
     if (allStructural || divBlocks.length === 1) {

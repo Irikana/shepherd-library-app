@@ -11,6 +11,7 @@ import { DatePickerModal } from './DatePickerModal';
 import { TimePickerModal } from './TimePickerModal';
 import { KNOWLEDGE_CATEGORIES } from '../templates/knowledge-entry';
 import { toCamelCaseFileSlug } from '../lib/path-codec';
+import { useKeyboardFocusController } from '../lib/keyboard-focus';
 import type { ArticleType, KnowledgeCategory } from '../types';
 
 /** 文章性质（区别于文章分类：library/ 下每个子目录是一个分类） */
@@ -40,7 +41,9 @@ export function MetaForm({ extra, scrollPosition, onScroll }: MetaFormProps) {
   const [datePickerVisible, setDatePickerVisible] = useState(false);
   const [timePickerVisible, setTimePickerVisible] = useState(false);
   const scrollRef = useRef<ScrollView>(null);
+  const localScrollRef = useRef(0);
   const restoredRef = useRef(false);
+  const kbFocus = useKeyboardFocusController(scrollRef, localScrollRef);
 
   // 锁定状态下只读（防误触）
   const lockedMeta = locked.meta;
@@ -56,6 +59,7 @@ export function MetaForm({ extra, scrollPosition, onScroll }: MetaFormProps) {
   };
 
   const handleScroll = (e: { nativeEvent: { contentOffset: { y: number } } }) => {
+    localScrollRef.current = e.nativeEvent.contentOffset.y;
     onScroll?.(e.nativeEvent.contentOffset.y);
   };
 
@@ -71,21 +75,29 @@ export function MetaForm({ extra, scrollPosition, onScroll }: MetaFormProps) {
     setField('footnotes', next);
   };
 
+  const bottomPad = kbFocus.keyboardVisible
+    ? Math.max(SPACING.xl + 48, Math.round(kbFocus.keyboardHeight * 0.55) + 96)
+    : SPACING.xl + 40;
+
   return (
     <ScrollView
       ref={scrollRef}
       style={s.container}
-      contentContainerStyle={s.content}
+      contentContainerStyle={[s.content, { paddingBottom: bottomPad }]}
       onLayout={onLayout}
       onScroll={handleScroll}
-      scrollEventThrottle={64}
-      keyboardShouldPersistTaps="handled"
+      onScrollBeginDrag={kbFocus.markManualScroll}
+      scrollEventThrottle={32}
+      keyboardShouldPersistTaps="always"
+      keyboardDismissMode="none"
     >
       {/* 标题（中文） */}
       <Text style={s.label}>{isKnowledge ? '词条标题 *' : '标题 *'}</Text>
       <TextInput
         style={s.input}
         value={form.title}
+        onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
+        onFocus={(e) => kbFocus.notifyInputFocus({ node: e.target as unknown as TextInput })}
         onChangeText={(v) => setField('title', v)}
         placeholder={isKnowledge ? '词条中文标题（用于页面显示）' : '文章中文标题（用于页面显示）'}
         placeholderTextColor={colors.textLight}
@@ -97,6 +109,8 @@ export function MetaForm({ extra, scrollPosition, onScroll }: MetaFormProps) {
       <TextInput
         style={s.input}
         value={form.titleEn}
+        onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
+        onFocus={(e) => kbFocus.notifyInputFocus({ node: e.target as unknown as TextInput })}
         onChangeText={(v) => setField('titleEn', v)}
         placeholder={isKnowledge ? '英文标题（自动转为小驼峰文件名，如 inverseMethod）' : '英文标题（自动转为小驼峰文件名，如 aNewArticle）'}
         placeholderTextColor={colors.textLight}
@@ -121,6 +135,8 @@ export function MetaForm({ extra, scrollPosition, onScroll }: MetaFormProps) {
           <TextInput
             style={s.input}
             value={form.aliases}
+            onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
+            onFocus={(e) => kbFocus.notifyInputFocus({ node: e.target as unknown as TextInput })}
             onChangeText={(v) => setField('aliases', v)}
             placeholder="如：逆向法、逆向思维（多个用顿号分隔）"
             placeholderTextColor={colors.textLight}
@@ -150,6 +166,8 @@ export function MetaForm({ extra, scrollPosition, onScroll }: MetaFormProps) {
           <TextInput
             style={[s.input, s.inputMultiline]}
             value={form.relatedEntries}
+            onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
+            onFocus={(e) => kbFocus.notifyInputFocus({ node: e.target as unknown as TextInput, text: form.relatedEntries })}
             onChangeText={(v) => setField('relatedEntries', v)}
             placeholder={'每行一条：标题|站内相对路径.html|关系说明（可选）\n逆向法·下滑问题|../../library/paper/backwards-sliding-problem.html|同类方法的另一例'}
             placeholderTextColor={colors.textLight}
@@ -172,6 +190,8 @@ export function MetaForm({ extra, scrollPosition, onScroll }: MetaFormProps) {
           <TextInput
             style={s.input}
             value={form.author}
+            onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
+            onFocus={(e) => kbFocus.notifyInputFocus({ node: e.target as unknown as TextInput })}
             onChangeText={(v) => setField('author', v)}
             placeholder="作者名"
             placeholderTextColor={colors.textLight}
@@ -285,6 +305,8 @@ export function MetaForm({ extra, scrollPosition, onScroll }: MetaFormProps) {
             <TextInput
               style={[s.input, s.inputFlex]}
               value={form.recordingDuration}
+              onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
+              onFocus={(e) => kbFocus.notifyInputFocus({ node: e.target as unknown as TextInput })}
               onChangeText={(v) => setField('recordingDuration', v)}
               placeholder="如 12:34"
               placeholderTextColor={colors.textLight}
@@ -311,6 +333,8 @@ export function MetaForm({ extra, scrollPosition, onScroll }: MetaFormProps) {
       <TextInput
         style={[s.input, s.inputMultiline]}
         value={form.footerNote}
+        onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
+        onFocus={(e) => kbFocus.notifyInputFocus({ node: e.target as unknown as TextInput, text: form.footerNote })}
         onChangeText={(v) => setField('footerNote', v)}
         placeholder="生成文章页脚的补充说明"
         placeholderTextColor={colors.textLight}
@@ -327,6 +351,8 @@ export function MetaForm({ extra, scrollPosition, onScroll }: MetaFormProps) {
           <TextInput
             style={[s.input, s.inputFlex]}
             value={fn}
+            onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
+            onFocus={(e) => kbFocus.notifyInputFocus({ node: e.target as unknown as TextInput, text: fn })}
             onChangeText={(v) => updateFootnote(i, v)}
             placeholder={`脚注 ${i + 1} 的内容`}
             placeholderTextColor={colors.textLight}

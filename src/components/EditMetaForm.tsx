@@ -1,6 +1,6 @@
 // 文章元数据编辑表单（编辑已有文章时使用，与 editor-store 配合）
 // 与撰写页 MetaForm 类似，但使用 editor-store 而非 compose-store
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { SPACING, useTheme, type Palette } from '../theme';
 import { useEditorStore } from '../store/editor-store';
@@ -8,6 +8,7 @@ import { useConfigStore } from '../store/config-store';
 import { TagChips } from './TagChips';
 import { DatePickerModal } from './DatePickerModal';
 import { TimePickerModal } from './TimePickerModal';
+import { useKeyboardFocusController } from '../lib/keyboard-focus';
 import type { ArticleType } from '../types';
 
 const ARTICLE_TYPES: ArticleType[] = ['录音文章', '手写文章', '信息文章', '实验性文章'];
@@ -19,6 +20,9 @@ export function EditMetaForm() {
   const s = createStyles(colors);
   const [datePickerVisible, setDatePickerVisible] = useState(false);
   const [timePickerVisible, setTimePickerVisible] = useState(false);
+  const scrollRef = useRef<ScrollView>(null);
+  const localScrollRef = useRef(0);
+  const kbFocus = useKeyboardFocusController(scrollRef, localScrollRef);
 
   if (!metadata) return null;
 
@@ -37,17 +41,28 @@ export function EditMetaForm() {
     setMetadata('footnotes', next);
   };
 
+  const bottomPad = kbFocus.keyboardVisible
+    ? Math.max(SPACING.xl + 48, Math.round(kbFocus.keyboardHeight * 0.55) + 96)
+    : SPACING.xl + 40;
+
   return (
     <ScrollView
+      ref={scrollRef}
       style={s.container}
-      contentContainerStyle={s.content}
-      keyboardShouldPersistTaps="handled"
+      contentContainerStyle={[s.content, { paddingBottom: bottomPad }]}
+      scrollEventThrottle={32}
+      onScroll={(e) => { localScrollRef.current = e.nativeEvent.contentOffset.y; }}
+      onScrollBeginDrag={kbFocus.markManualScroll}
+      keyboardShouldPersistTaps="always"
+      keyboardDismissMode="none"
     >
       {/* 标题 */}
       <Text style={s.label}>标题</Text>
       <TextInput
         style={s.input}
         value={metadata.title}
+        onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
+        onFocus={(e) => kbFocus.notifyInputFocus({ node: e.target as unknown as TextInput })}
         onChangeText={(v) => setMetadata('title', v)}
         placeholder="文章标题"
         placeholderTextColor={colors.textLight}
@@ -59,6 +74,8 @@ export function EditMetaForm() {
       <TextInput
         style={s.input}
         value={metadata.author}
+        onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
+        onFocus={(e) => kbFocus.notifyInputFocus({ node: e.target as unknown as TextInput })}
         onChangeText={(v) => setMetadata('author', v)}
         placeholder="作者名"
         placeholderTextColor={colors.textLight}
@@ -114,6 +131,8 @@ export function EditMetaForm() {
             <TextInput
               style={[s.input, s.inputFlex]}
               value={metadata.recordingDuration}
+              onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
+              onFocus={(e) => kbFocus.notifyInputFocus({ node: e.target as unknown as TextInput })}
               onChangeText={(v) => setMetadata('recordingDuration', v)}
               placeholder="如 12:34"
               placeholderTextColor={colors.textLight}
@@ -135,6 +154,8 @@ export function EditMetaForm() {
       <TextInput
         style={[s.input, s.inputMultiline]}
         value={metadata.footerNote}
+        onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
+        onFocus={(e) => kbFocus.notifyInputFocus({ node: e.target as unknown as TextInput, text: metadata.footerNote })}
         onChangeText={(v) => setMetadata('footerNote', v)}
         placeholder="文章页脚的补充说明"
         placeholderTextColor={colors.textLight}
@@ -151,6 +172,8 @@ export function EditMetaForm() {
           <TextInput
             style={[s.input, s.inputFlex]}
             value={fn}
+            onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
+            onFocus={(e) => kbFocus.notifyInputFocus({ node: e.target as unknown as TextInput, text: fn })}
             onChangeText={(v) => updateFootnote(i, v)}
             placeholder={`脚注 ${i + 1} 的内容`}
             placeholderTextColor={colors.textLight}

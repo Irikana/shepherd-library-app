@@ -1,9 +1,9 @@
-// 正文内联附着脚注编辑器（任务 5 深度升级）
+// 正文内联附着脚注编辑器（支持键盘常驻衔接 + 点击焦点避让输入法）
 // - 无脚注时：单行/多行轻量 TextInput，透传光标偏移（供「光标拆分」与「插脚注」精确定位）
 // - 含脚注时：自动切分为「纯文本片段 + 附着在文字上的 [n] 交互小块」，正文不再暴露 [^n] 语法
 // - 点击 [n] 小块：直接在当前位置展开详细编辑卡片（修改脚注正文 / 微调位置 / 删除并动态重排序号）
 // - 按住 [n] 小块左右拖动：实时预览新附着位置（前文 [n] 后文），松手立即移动并全局重排编号
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   PanResponder,
   Pressable,
@@ -115,6 +115,14 @@ export interface InlineFootnoteTextProps {
   onMoveFootnoteCommit: (nextContent: string) => void;
   /** 拖动脚注时冻结外层 ScrollView 滚动，防止手势被抢占 */
   onDragLockScroll: (locked: boolean) => void;
+  /** 注册主输入框实例（供外部拆分/重排/模式切换后维持焦点与键盘常驻） */
+  registerPrimaryInput?: (node: TextInput | null) => void;
+  /** 聚焦任意子输入框时通知外层把该位置滚动到屏幕焦点区 */
+  onFocusNode?: (node: TextInput | null, text?: string, selectionStart?: number) => void;
+  onSelectionMeta?: (node: TextInput | null, text: string, start: number, end: number) => void;
+  onTapY?: (pageY: number) => void;
+  keepKeyboard?: boolean;
+  keyboardVisible?: boolean;
 }
 
 export function InlineFootnoteText({
@@ -132,6 +140,12 @@ export function InlineFootnoteText({
   onDeleteFootnote,
   onMoveFootnoteCommit,
   onDragLockScroll,
+  registerPrimaryInput,
+  onFocusNode,
+  onSelectionMeta,
+  onTapY,
+  keepKeyboard = false,
+  keyboardVisible = false,
 }: InlineFootnoteTextProps) {
   const { colors } = useTheme();
   const s = createStyles(colors);
@@ -143,29 +157,74 @@ export function InlineFootnoteText({
     previewPos: number;
   } | null>(null);
 
+  const primaryRef = useRef<TextInput | null>(null);
+  const segRefs = useRef<Record<number, TextInput | null>>({});
+  const drawerInputRef = useRef<TextInput | null>(null);
+
   const segments = useMemo(() => parseInlineFootnoteSegments(content), [content]);
   const hasFootnotes = allowFootnotes && segments.some((seg) => seg.kind === 'fn');
 
-  // 若父级请求展开某个刚插入的脚注，自动展开
+  // 若父级请求展开某个刚插入的脚注，自动展开并把焦点切进详情输入框
   const activeExpandedFn =
     autoExpandFn && segments.some((seg) => seg.kind === 'fn' && seg.num === autoExpandFn)
       ? autoExpandFn
       : expandedFn;
 
+  useEffect(() => {
+    if (autoExpandFn && activeExpandedFn === autoExpandFn) {
+      const t = setTimeout(() => {
+        requestAnimationFrame(() => {
+          drawerInputRef.current?.focus();
+          onFocusNode?.(drawerInputRef.current, footnotes[autoExpandFn - 1] ?? '', 0);
+        });
+      }, 60);
+      return () => clearTimeout(t);
+    }
+  }, [autoExpandFn, activeExpandedFn]);
+
+  const refocusBlockInput = () => {
+    if (!keepKeyboard || !keyboardVisible) return;
+    requestAnimationFrame(() => {
+      const node = hasFootnotes ? segRefs.current[0] : primaryRef.current;
+      node?.focus();
+    });
+  };
+
   const toggleExpand = (num: number) => {
+    const closing = activeExpandedFn === num;
     onClearAutoExpand?.();
     setExpandedFn((cur) => (cur === num ? null : num));
+    if (closing) {
+      refocusBlockInput();
+    } else if (keepKeyboard && keyboardVisible) {
+      setTimeout(() => {
+        requestAnimationFrame(() => {
+          drawerInputRef.current?.focus();
+        });
+      }, 50);
+    }
   };
 
   // 无脚注时：单输入框，零额外视图层级
   if (!hasFootnotes) {
     return (
       <TextInput
+        ref={(node) => {
+          primaryRef.current = node;
+          registerPrimaryInput?.(node);
+        }}
         style={[s.input, italic && { fontStyle: 'italic' }]}
         value={content}
-        onFocus={onFocus}
+        onTouchStart={(e) => onTapY?.(e.nativeEvent.pageY)}
+        onFocus={() => {
+          onFocus();
+          onFocusNode?.(primaryRef.current, content);
+        }}
         onSelectionChange={(e) => {
-          onSelectionOffset(e.nativeEvent.selection.start, e.nativeEvent.selection.end);
+          const st = e.nativeEvent.selection.start;
+          const en = e.nativeEvent.selection.end;
+          onSelectionOffset(st, en);
+          onSelectionMeta?.(primaryRef.current, content, st, en);
         }}
         onChangeText={onChangeContent}
         placeholder={placeholder}
@@ -175,6 +234,7 @@ export function InlineFootnoteText({
         textAlignVertical="top"
         autoCapitalize="none"
         autoCorrect={false}
+        showSoftInputOnFocus
       />
     );
   }
@@ -198,7 +258,6 @@ export function InlineFootnoteText({
   const moveFnDrag = (dx: number) => {
     setDragState((prev) => {
       if (!prev) return null;
-      // 每拖动 10px 移动 1 个字符位置（兼顾中英文精度与手感）
       const deltaChars = Math.round(dx / 10);
       const nextPos = Math.max(0, Math.min(prev.stripped.length, prev.originPos + deltaChars));
       return { ...prev, previewPos: nextPos };
@@ -249,13 +308,22 @@ export function InlineFootnoteText({
             return (
               <TextInput
                 key={`t_${idx}`}
+                ref={(node) => {
+                  segRefs.current[idx] = node;
+                  if (idx === 0) registerPrimaryInput?.(node);
+                }}
                 style={[s.segInput, italic && { fontStyle: 'italic' }]}
                 value={seg.text}
-                onFocus={onFocus}
+                onTouchStart={(e) => onTapY?.(e.nativeEvent.pageY)}
+                onFocus={() => {
+                  onFocus();
+                  onFocusNode?.(segRefs.current[idx] ?? null, seg.text);
+                }}
                 onSelectionChange={(e) => {
                   const st = e.nativeEvent.selection.start;
                   const en = e.nativeEvent.selection.end;
                   onSelectionOffset(seg.start + st, seg.start + en);
+                  onSelectionMeta?.(segRefs.current[idx] ?? null, seg.text, st, en);
                 }}
                 onChangeText={(t) => updateSegmentText(idx, t)}
                 placeholder={idx === 0 ? placeholder : '继续输入后续文字…'}
@@ -265,6 +333,7 @@ export function InlineFootnoteText({
                 textAlignVertical="top"
                 autoCapitalize="none"
                 autoCorrect={false}
+                showSoftInputOnFocus
               />
             );
           }
@@ -311,6 +380,7 @@ export function InlineFootnoteText({
                           setExpandedFn(null);
                           onClearAutoExpand?.();
                           onDeleteFootnote(seg.num);
+                          refocusBlockInput();
                         }}
                       >
                         <Text style={s.fnToolDelText}>删</Text>
@@ -321,14 +391,26 @@ export function InlineFootnoteText({
                     </View>
                   </View>
                   <TextInput
+                    ref={drawerInputRef}
                     style={s.fnDrawerInput}
                     value={fnValue}
+                    onTouchStart={(e) => onTapY?.(e.nativeEvent.pageY)}
+                    onFocus={() => {
+                      onFocus();
+                      onFocusNode?.(drawerInputRef.current, fnValue);
+                    }}
+                    onSelectionChange={(e) => {
+                      const st = e.nativeEvent.selection.start;
+                      const en = e.nativeEvent.selection.end;
+                      onSelectionMeta?.(drawerInputRef.current, fnValue, st, en);
+                    }}
                     onChangeText={(txt) => onUpdateFootnoteText(seg.num, txt)}
                     placeholder="输入脚注解释内容（计入作者字数）…"
                     placeholderTextColor={colors.textLight}
                     multiline
                     scrollEnabled={false}
                     textAlignVertical="top"
+                    showSoftInputOnFocus
                   />
                 </View>
               )}

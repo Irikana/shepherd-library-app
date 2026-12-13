@@ -1,5 +1,5 @@
 // 独立数学公式块（$$ ... $$）：快捷矩阵/分段/对齐模板 + 可展开的实时 MathJax 渲染预览
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -29,7 +29,8 @@ function escapeHtml(s: string): string {
 function buildMathPreviewDoc(latex: string, isDark: boolean): string {
   const bg = isDark ? '#1a1d22' : '#fafafa';
   const fg = isDark ? '#e6e8ec' : '#1a1a1a';
-  const safe = escapeHtml(latex.trim());
+  const normalized = (latex || '').replace(/\r\n/g, '\n').replace(/\n[ \t]*\n+/g, '\n').trim();
+  const safe = escapeHtml(normalized);
   return `<!doctype html>
 <html>
 <head>
@@ -38,9 +39,10 @@ function buildMathPreviewDoc(latex: string, isDark: boolean): string {
 <style>
   body{margin:0;padding:10px 8px;background:${bg};color:${fg};display:flex;align-items:center;justify-content:center;min-height:48px;overflow-x:auto;font-family:sans-serif;font-size:15px;}
   mjx-container{max-width:100%;overflow-x:auto;}
+  mjx-container svg{max-width:none;}
 </style>
 <script>
-window.MathJax={tex:{inlineMath:[['$','$']],displayMath:[['$$','$$']]},svg:{fontCache:'global'}};
+window.MathJax={tex:{inlineMath:[['$','$']],displayMath:[['$$','$$']],processEscapes:true},svg:{fontCache:'global'}};
 </script>
 <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
 </head>
@@ -50,9 +52,13 @@ window.MathJax={tex:{inlineMath:[['$','$']],displayMath:[['$$','$$']]},svg:{font
 
 export interface MathBlockCardProps {
   content: string;
-  onChange: (next: string) => void;
+  onChange: (next: string, kind?: 'typing' | 'discrete') => void;
   onFocus: () => void;
   onOpenSymbols: () => void;
+  registerInput?: (node: TextInput | null) => void;
+  onFocusNode?: (node: TextInput | null, text?: string) => void;
+  onSelectionMeta?: (node: TextInput | null, text: string, start: number, end: number) => void;
+  onTapY?: (pageY: number) => void;
 }
 
 export function MathBlockCard({
@@ -60,14 +66,19 @@ export function MathBlockCard({
   onChange,
   onFocus,
   onOpenSymbols,
+  registerInput,
+  onFocusNode,
+  onSelectionMeta,
+  onTapY,
 }: MathBlockCardProps) {
   const { colors, isDark } = useTheme();
   const s = createStyles(colors);
   const [showPreview, setShowPreview] = useState(false);
+  const inputRef = useRef<TextInput | null>(null);
 
   const insertPreset = (code: string) => {
     const trimmed = content.trim();
-    onChange(trimmed ? `${trimmed}\n${code}` : code);
+    onChange(trimmed ? `${trimmed}\n${code}` : code, 'discrete');
   };
 
   /** 若当前公式里含矩阵环境，快捷在 \end{...} 前追加一行 */
@@ -80,7 +91,7 @@ export function MathBlockCard({
     const before = content.slice(0, m.index).trimEnd();
     const after = content.slice(m.index);
     const sep = before.endsWith('\\\\') ? '\n' : ' \\\\\n';
-    onChange(`${before}${sep}0 & 0\n${after}`);
+    onChange(`${before}${sep}0 & 0\n${after}`, 'discrete');
   };
 
   const previewHtml = useMemo(
@@ -93,7 +104,7 @@ export function MathBlockCard({
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
+        keyboardShouldPersistTaps="always"
         style={s.quickBar}
       >
         {MATH_SNIPPETS.map((it) => (
@@ -118,10 +129,23 @@ export function MathBlockCard({
       </ScrollView>
 
       <TextInput
+        ref={(node) => {
+          inputRef.current = node;
+          registerInput?.(node);
+        }}
         style={s.input}
         value={content}
-        onFocus={onFocus}
-        onChangeText={onChange}
+        onTouchStart={(e) => onTapY?.(e.nativeEvent.pageY)}
+        onFocus={() => {
+          onFocus();
+          onFocusNode?.(inputRef.current, content);
+        }}
+        onSelectionChange={(e) => {
+          const st = e.nativeEvent.selection.start;
+          const en = e.nativeEvent.selection.end;
+          onSelectionMeta?.(inputRef.current, content, st, en);
+        }}
+        onChangeText={(txt) => onChange(txt, 'typing')}
         placeholder={'输入 LaTeX 公式（无需手写 $$），如：\n\\begin{pmatrix}\n1 & 0 \\\\\n0 & 1\n\\end{pmatrix}'}
         placeholderTextColor={colors.textLight}
         multiline
@@ -129,6 +153,7 @@ export function MathBlockCard({
         textAlignVertical="top"
         autoCapitalize="none"
         autoCorrect={false}
+        showSoftInputOnFocus
       />
 
       {showPreview && (

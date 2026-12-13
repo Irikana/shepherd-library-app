@@ -494,9 +494,12 @@ export default function EditorScreen() {
   const lockTab: 'meta' | 'body' | 'source' | null = tab === 'preview' ? null : tab;
   const tabLocked = lockTab ? locked[lockTab] : false;
 
-  /** 切换当前标签页的锁定状态（防误触：锁定后可滑动浏览，不能编辑） */
+  /** 切换当前标签页的锁定状态（锁定前自动收起键盘；解锁恢复编辑） */
   const handleToggleLock = () => {
-    if (lockTab) toggleLock(lockTab);
+    if (lockTab) {
+      if (!locked[lockTab]) Keyboard.dismiss();
+      toggleLock(lockTab);
+    }
   };
 
   /** 切换标签页：收起键盘；回到「正文」时惰性刷新还原（源码可能已改） */

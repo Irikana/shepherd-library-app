@@ -424,7 +424,7 @@ export function generateKnowledgeEntryHtml(data: ArticleFormData): string {
       }
       const { html: inner, hasMath } = renderMarkdownBody(sec.markdown || '', []);
       if (hasMath) anyMath = true;
-      return `  <section id="${sec.domId}">\n    <h2>${escapeHtml(sec.title)}</h2>\n    ${inner}\n  </section>`;
+      return `  <section id="${sec.domId}">\n    <h2>${escapeHtml(sec.title)}</h2>\n    <div class="sl-md-article">\n    ${inner}\n    </div>\n  </section>`;
     })
     .join('\n\n');
   const needMathJax = Boolean(data.includeMathJax || anyMath);

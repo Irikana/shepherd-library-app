@@ -1,7 +1,7 @@
 // 统一撰写页（文章 / 新闻 / 知识词条）：元数据表单 + Markdown 编辑器 + 草稿自动保存 + 分页锁定
 // 差异由 form.entryType 区分，发布前进行各类型特有的结构校验与预览生成。
 import React, { useEffect } from 'react';
-import { Alert, Image, Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, Image, Keyboard, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
 import { MetaForm } from '../../src/components/MetaForm';
@@ -227,8 +227,9 @@ export function ComposeScreen({ entryType }: { entryType?: EntryType }) {
     setTab(next);
   };
 
-  /** 切换当前标签页的锁定状态 */
+  /** 切换当前标签页的锁定状态（锁定前自动收起键盘） */
   const handleToggleLock = () => {
+    if (!locked[tab]) Keyboard.dismiss();
     toggleLock(tab);
   };
 
@@ -321,7 +322,10 @@ export function ComposeScreen({ entryType }: { entryType?: EntryType }) {
   const lockedText = locked.meta || locked.body ? '已锁定' : '未锁定';
 
   return (
-    <View style={s.container}>
+    <KeyboardAvoidingView
+      style={s.container}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
       {/* 分段切换 + 锁定开关 */}
       <View style={s.tabs}>
         <Pressable
@@ -389,7 +393,7 @@ export function ComposeScreen({ entryType }: { entryType?: EntryType }) {
           <Text style={s.previewBtnText}>{isKnowledge ? '生成词条预览' : '生成预览'}</Text>
         </Pressable>
       </View>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 

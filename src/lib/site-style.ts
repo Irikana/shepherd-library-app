@@ -7,7 +7,7 @@ let cachedCss: string | null = null;
 let cssPromise: Promise<string | null> | null = null;
 
 /** 站点样式表的仓库路径，顺序即生效顺序（后者覆写前者变量） */
-const SITE_STYLESHEETS = ['css/style.css', 'css/library-refit.css'];
+const SITE_STYLESHEETS = ['css/style.css', 'css/library-refit.css', 'css/article-markdown.css'];
 
 /**
  * 获取网站样式表内容（style.css + 精修层拼接；带内存缓存，失败不缓存以便下次重试）
@@ -47,7 +47,8 @@ export function buildPreviewHtml(html: string, css: string | null): string {
   if (!css) return html;
   return html
     .replace(/<link rel="stylesheet" href="(?:\.{1,2}\/)*css\/style\.css">/, `<style>\n${css}\n</style>`)
-    .replace(/\s*<link rel="stylesheet" href="(?:\.{1,2}\/)*css\/library-refit\.css">/, '');
+    .replace(/\s*<link rel="stylesheet" href="(?:\.{1,2}\/)*css\/library-refit\.css">/g, '')
+    .replace(/\s*<link rel="stylesheet" href="(?:\.{1,2}\/)*css\/article-markdown\.css">/g, '');
 }
 
 /** 预览 HTML 中相对资源解析的基地址（站点根） */

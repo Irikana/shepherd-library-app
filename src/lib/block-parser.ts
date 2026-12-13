@@ -96,7 +96,7 @@ export function parseBlocksFromMarkdown(md: string): EditorBlock[] {
       }
     }
 
-    // 2. 独立数学公式块 $$...$$（单行或多行）
+    // 2. 独立数学公式块 $$...$$（单行或任意多行，兼容 $$ 与内容同行）
     if (trimmed.startsWith('$$')) {
       const single = trimmed.match(/^\$\$(.+)\$\$$/);
       if (single) {
@@ -105,30 +105,52 @@ export function parseBlocksFromMarkdown(md: string): EditorBlock[] {
         i += 1;
         continue;
       }
-      if (trimmed === '$$') {
-        let end = i + 1;
-        while (end < lines.length && lines[end].trim() !== '$$') end++;
-        if (end < lines.length) {
-          flushText();
-          blocks.push({
-            id: nextBlockId(),
-            type: 'math',
-            content: lines.slice(i + 1, end).join('\n').trim(),
-          });
-          i = end + 1;
-          continue;
-        }
+      let end = i + 1;
+      while (end < lines.length && !lines[end].trim().endsWith('$$')) end++;
+      if (end < lines.length) {
+        flushText();
+        const firstPart = trimmed.slice(2).trim();
+        const midLines = lines.slice(i + 1, end);
+        const lastRaw = lines[end].trim();
+        const lastPart = lastRaw.slice(0, lastRaw.length - 2).trim();
+        const combined = [firstPart, ...midLines, lastPart].filter((x, idx, arr) => {
+          if (idx === 0 || idx === arr.length - 1) return x.length > 0;
+          return true;
+        });
+        blocks.push({
+          id: nextBlockId(),
+          type: 'math',
+          content: combined.join('\n').trim(),
+        });
+        i = end + 1;
+        continue;
       }
     }
 
-    // 2b. 裸 LaTeX 矩阵/方程块 \begin{pmatrix}...\end{pmatrix}
+    // 2b. 裸 LaTeX 矩阵/方程块 \begin{pmatrix}...\end{pmatrix}（支持同公式多矩阵连写）
     const envM = trimmed.match(BARE_ENV_START);
     if (envM) {
-      const envName = envM[1].replace('*', '\\*');
-      const endRe = new RegExp(`\\\\end\\{${envName}\\}`);
       let end = i;
-      while (end < lines.length && !endRe.test(lines[end])) end++;
-      if (end < lines.length) {
+      let balance = 0;
+      const countTokens = (ln: string) => {
+        const opens = ln.match(/\\begin\{(?:pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|matrix|smallmatrix|cases|dcases|aligned|align\*?|equation\*?|gather\*?|gathered|split|array)\}/g) || [];
+        const closes = ln.match(/\\end\{(?:pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|matrix|smallmatrix|cases|dcases|aligned|align\*?|equation\*?|gather\*?|gathered|split|array)\}/g) || [];
+        return opens.length - closes.length;
+      };
+      while (end < lines.length) {
+        balance += countTokens(lines[end]);
+        if (balance <= 0) {
+          // 若紧接下一行仍是连续等式（如 = f(\begin{...})），继续并入同一公式块
+          const nextLn = end + 1 < lines.length ? lines[end + 1].trim() : '';
+          if (nextLn && /^[=+\-*\\]/.test(nextLn) && !/[\u4e00-\u9fff]/.test(nextLn)) {
+            end += 1;
+            continue;
+          }
+          break;
+        }
+        end += 1;
+      }
+      if (balance <= 0 && end < lines.length) {
         flushText();
         blocks.push({
           id: nextBlockId(),
@@ -303,9 +325,9 @@ export function serializeBlocksToMarkdown(blocks: EditorBlock[]): string {
       case 'details': {
         const indented = (b.content || '')
           .split('\n')
-          .map((l) => (l.trim() ? `    ${l}` : ''))
+          .map((l) => (l.trim() ? `  ${l}` : ''))
           .join('\n');
-        parts.push(`<details>\n  <summary>${b.title || '标题'}</summary>\n  <div>\n${indented}\n  </div>\n</details>`);
+        parts.push(`<details>\n  <summary>${b.title || '标题'}</summary>\n  <div>\n\n${indented}\n\n  </div>\n</details>`);
         break;
       }
       case 'code': {

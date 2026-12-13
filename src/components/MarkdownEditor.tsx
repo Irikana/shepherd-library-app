@@ -9,6 +9,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   Image,
+  Keyboard,
   Modal,
   PanResponder,
   Platform,
@@ -29,6 +30,17 @@ import { MathBlockCard } from './MathBlockCard';
 import { useTemplatesStore } from '../store/templates-store';
 import { SITE_BASE_URL } from '../lib/config';
 import { countAuthorWords } from '../lib/word-count';
+import {
+  createHistoryState,
+  recordHistory,
+  redoHistory,
+  syncExternalSnapshot,
+  undoHistory,
+  type EditorHistoryState,
+  type HistoryBlockSnap,
+  type HistoryEditKind,
+} from '../lib/editor-history';
+import { useKeyboardFocusController } from '../lib/keyboard-focus';
 import {
   BLOCK_META,
   computeHeadingNumbers,
@@ -383,8 +395,13 @@ export function MarkdownEditor({
   const lastSerializedRef = useRef<string>(value);
   const activeBlockIdRef = useRef<string | null>(blocks[0]?.id ?? null);
   const rawInputRef = useRef<TextInput>(null);
+  const blockInputRefs = useRef<Record<string, TextInput | null>>({});
   const selectionRef = useRef({ start: 0, end: 0 });
   const blockSelRef = useRef<Record<string, { start: number; end: number }>>({});
+
+  // 键盘常驻开关（默认开启：输入与操作工具栏/块时不主动收起，除非点击「收起键盘」）
+  const [keepKeyboard, setKeepKeyboard] = useState(true);
+  const manualDismissRef = useRef(false);
 
   // 块级拖动状态（PanResponder + Animated 实时跟随）
   const [draggingBlockId, setDraggingBlockId] = useState<string | null>(null);
@@ -396,11 +413,51 @@ export function MarkdownEditor({
   // 刚插入的新脚注自动展开（块 ID + 脚注编号）
   const [autoExpandFn, setAutoExpandFn] = useState<{ blockId: string; num: number } | null>(null);
 
-  // 滚动同步（任务 6）
+  // 滚动同步 + 焦点避让软键盘控制器
   const scrollRef = useRef<ScrollView>(null);
   const localScrollRef = useRef<number>(scrollPosition ?? 0);
   const restoredRef = useRef(false);
   const currentScrollY = scrollPosition ?? localScrollRef.current;
+  const kbFocus = useKeyboardFocusController(scrollRef, localScrollRef);
+
+  // 撤销 / 撤销撤销（重做）历史栈
+  const historyRef = useRef<EditorHistoryState>(
+    createHistoryState({
+      value,
+      footnotes,
+      blocks: blocks as unknown as HistoryBlockSnap[],
+    }),
+  );
+  const isApplyingHistoryRef = useRef(false);
+  const [historyMeta, setHistoryMeta] = useState({ canUndo: false, canRedo: false });
+
+  const syncHistoryFlags = () => {
+    const canUndo = historyRef.current.past.length > 0;
+    const canRedo = historyRef.current.future.length > 0;
+    setHistoryMeta((prev) =>
+      prev.canUndo === canUndo && prev.canRedo === canRedo ? prev : { canUndo, canRedo },
+    );
+  };
+
+  const pushHistorySnap = (
+    nextValue: string,
+    nextFootnotes: string[],
+    nextBlocks: EditorBlock[] | undefined,
+    kind: HistoryEditKind,
+    targetKey?: string,
+  ) => {
+    if (isApplyingHistoryRef.current) return;
+    historyRef.current = recordHistory(
+      historyRef.current,
+      {
+        value: nextValue,
+        footnotes: nextFootnotes,
+        blocks: nextBlocks as unknown as HistoryBlockSnap[] | undefined,
+      },
+      { kind, targetKey },
+    );
+    syncHistoryFlags();
+  };
 
   const [symbolsVisible, setSymbolsVisible] = useState(false);
   const [templatesVisible, setTemplatesVisible] = useState(false);
@@ -413,7 +470,7 @@ export function MarkdownEditor({
   const actions = isKnowledge ? KNOWLEDGE_ACTIONS : LIBRARY_ACTIONS;
   const headingNumbers = useMemo(() => computeHeadingNumbers(blocks), [blocks]);
 
-  // 外部 value 变更时同步回 blocks
+  // 外部 value 变更时同步回 blocks 与历史基线
   useEffect(() => {
     if (value !== lastSerializedRef.current) {
       lastSerializedRef.current = value;
@@ -421,6 +478,16 @@ export function MarkdownEditor({
       setBlocks(parsed);
       if (!parsed.some((b) => b.id === activeBlockIdRef.current)) {
         activeBlockIdRef.current = parsed.find((b) => b.type === 'text')?.id ?? parsed[0]?.id ?? null;
+      }
+      if (isApplyingHistoryRef.current) {
+        isApplyingHistoryRef.current = false;
+      } else {
+        historyRef.current = syncExternalSnapshot(historyRef.current, {
+          value,
+          footnotes,
+          blocks: parsed as unknown as HistoryBlockSnap[],
+        });
+        syncHistoryFlags();
       }
     }
   }, [value]);
@@ -443,26 +510,150 @@ export function MarkdownEditor({
     onScroll?.(y);
   };
 
-  const commitBlocks = (next: EditorBlock[], renumberFootnotes = false) => {
+  const dismissKeyboardManually = () => {
+    manualDismissRef.current = true;
+    kbFocus.clearFocusedInput();
+    if (activeBlockIdRef.current) {
+      blockInputRefs.current[activeBlockIdRef.current]?.blur();
+    }
+    rawInputRef.current?.blur();
+    Keyboard.dismiss();
+  };
+
+  const refocusBlockInput = (targetId: string | null, force = false) => {
+    if (!targetId) return;
+    if (!force && (!keepKeyboard || !kbFocus.kbVisibleRef.current || manualDismissRef.current)) return;
+    setTimeout(() => {
+      requestAnimationFrame(() => {
+        const node = blockInputRefs.current[targetId];
+        if (node) {
+          node.focus();
+          kbFocus.notifyInputFocus({ node });
+        }
+      });
+    }, 36);
+  };
+
+  const handleToggleMode = () => {
+    const wasOpen = kbFocus.kbVisibleRef.current && keepKeyboard && !manualDismissRef.current;
+    const nextMode = mode === 'blocks' ? 'raw' : 'blocks';
+    setMode(nextMode);
+    if (wasOpen) {
+      setTimeout(() => {
+        requestAnimationFrame(() => {
+          if (nextMode === 'raw') {
+            rawInputRef.current?.focus();
+            kbFocus.notifyInputFocus({
+              node: rawInputRef.current,
+              text: value,
+              selectionStart: selectionRef.current.start,
+            });
+          } else {
+            const targetId =
+              activeBlockIdRef.current ?? blocks.find((b) => b.type === 'text')?.id ?? blocks[0]?.id ?? null;
+            if (targetId) refocusBlockInput(targetId, true);
+          }
+        });
+      }, 45);
+    }
+  };
+
+  const handleUndo = () => {
+    const res = undoHistory(historyRef.current);
+    if (!res.restored) return;
+    historyRef.current = res.state;
+    syncHistoryFlags();
+    const { value: prevVal, footnotes: prevFns, blocks: prevBlocks } = res.restored;
+    const nextBlocks = prevBlocks?.length
+      ? (prevBlocks.map((b) => ({ ...b })) as EditorBlock[])
+      : parseBlocksFromMarkdown(prevVal);
+    isApplyingHistoryRef.current = true;
+    lastSerializedRef.current = prevVal;
+    setBlocks(nextBlocks);
+    onChangeText(prevVal);
+    if (onChangeFootnotes && prevFns) {
+      onChangeFootnotes(prevFns);
+    }
+    setTimeout(() => {
+      isApplyingHistoryRef.current = false;
+    }, 50);
+    if (mode === 'blocks' && kbFocus.kbVisibleRef.current && keepKeyboard) {
+      const targetId =
+        nextBlocks.find((b) => b.id === activeBlockIdRef.current)?.id ??
+        nextBlocks.find((b) => b.type === 'text')?.id ??
+        nextBlocks[0]?.id ??
+        null;
+      activeBlockIdRef.current = targetId;
+      refocusBlockInput(targetId, true);
+    }
+  };
+
+  const handleRedo = () => {
+    const res = redoHistory(historyRef.current);
+    if (!res.restored) return;
+    historyRef.current = res.state;
+    syncHistoryFlags();
+    const { value: nextVal, footnotes: nextFns, blocks: nextSnapBlocks } = res.restored;
+    const nextBlocks = nextSnapBlocks?.length
+      ? (nextSnapBlocks.map((b) => ({ ...b })) as EditorBlock[])
+      : parseBlocksFromMarkdown(nextVal);
+    isApplyingHistoryRef.current = true;
+    lastSerializedRef.current = nextVal;
+    setBlocks(nextBlocks);
+    onChangeText(nextVal);
+    if (onChangeFootnotes && nextFns) {
+      onChangeFootnotes(nextFns);
+    }
+    setTimeout(() => {
+      isApplyingHistoryRef.current = false;
+    }, 50);
+    if (mode === 'blocks' && kbFocus.kbVisibleRef.current && keepKeyboard) {
+      const targetId =
+        nextBlocks.find((b) => b.id === activeBlockIdRef.current)?.id ??
+        nextBlocks.find((b) => b.type === 'text')?.id ??
+        nextBlocks[0]?.id ??
+        null;
+      activeBlockIdRef.current = targetId;
+      refocusBlockInput(targetId, true);
+    }
+  };
+
+  const commitBlocks = (
+    next: EditorBlock[],
+    renumberFootnotes = false,
+    histKind: HistoryEditKind = 'discrete',
+    targetKey?: string,
+  ) => {
     const safe = next.length ? next : [{ id: nextBlockId(), type: 'text' as BlockType, content: '' }];
     const md = serializeBlocksToMarkdown(safe);
     if (renumberFootnotes && onChangeFootnotes && /\[\^\d+\]/.test(md)) {
       const normalized = normalizeFootnoteOrder(md, footnotes);
+      const parsed = parseBlocksFromMarkdown(normalized.bodyMarkdown);
       lastSerializedRef.current = normalized.bodyMarkdown;
-      setBlocks(parseBlocksFromMarkdown(normalized.bodyMarkdown));
+      setBlocks(parsed);
+      pushHistorySnap(normalized.bodyMarkdown, normalized.footnotes, parsed, histKind, targetKey);
       onChangeText(normalized.bodyMarkdown);
       onChangeFootnotes(normalized.footnotes);
-      return;
+      return parsed;
     }
     setBlocks(safe);
     lastSerializedRef.current = md;
+    pushHistorySnap(md, footnotes, safe, histKind, targetKey);
     onChangeText(md);
+    return safe;
   };
 
-  const updateBlock = (id: string, patch: Partial<EditorBlock>, renumberFootnotes = false) => {
+  const updateBlock = (
+    id: string,
+    patch: Partial<EditorBlock>,
+    renumberFootnotes = false,
+    histKind: HistoryEditKind = 'discrete',
+  ) => {
     commitBlocks(
       blocks.map((b) => (b.id === id ? { ...b, ...patch } : b)),
       renumberFootnotes,
+      histKind,
+      `blk:${id}`,
     );
   };
 
@@ -519,19 +710,24 @@ export function MarkdownEditor({
     commitBlocks(next, true);
   };
 
-  const insertBlockAfterFocus = (newBlk: EditorBlock) => {
+  const insertBlockAfterFocus = (newBlk: EditorBlock, focusNew = true) => {
     const idx = blocks.findIndex((b) => b.id === activeBlockIdRef.current);
     const next = [...blocks];
     const at = idx >= 0 ? idx + 1 : next.length;
     next.splice(at, 0, newBlk);
     activeBlockIdRef.current = newBlk.id;
-    commitBlocks(next);
+    commitBlocks(next, false, 'discrete');
+    if (focusNew) {
+      refocusBlockInput(newBlk.id, true);
+    }
   };
 
-  const applyRawInsert = (nextText: string, cursor: number) => {
+  const applyRawInsert = (nextText: string, cursor: number, histKind: HistoryEditKind = 'discrete') => {
     lastSerializedRef.current = nextText;
+    const parsed = parseBlocksFromMarkdown(nextText);
+    pushHistorySnap(nextText, footnotes, parsed, histKind, 'raw');
     onChangeText(nextText);
-    setBlocks(parseBlocksFromMarkdown(nextText));
+    setBlocks(parsed);
     selectionRef.current = { start: cursor, end: cursor };
     requestAnimationFrame(() => {
       rawInputRef.current?.setNativeProps({ selection: { start: cursor, end: cursor } });
@@ -667,11 +863,12 @@ export function MarkdownEditor({
         finalRefs.length > 0 ? parseInt(finalRefs[finalRefs.length - 1].replace(/\D/g, ''), 10) : n;
       lastSerializedRef.current = normalized.bodyMarkdown;
       setBlocks(parsedNext);
+      pushHistorySnap(normalized.bodyMarkdown, normalized.footnotes, parsedNext, 'discrete');
       onChangeText(normalized.bodyMarkdown);
       onChangeFootnotes(normalized.footnotes);
       setAutoExpandFn({ blockId: finalBlockId, num: expandedNum });
     } else {
-      commitBlocks(nextBlocks);
+      commitBlocks(nextBlocks, false, 'discrete');
       setAutoExpandFn({ blockId: targetId, num: n });
     }
   };
@@ -681,13 +878,16 @@ export function MarkdownEditor({
     const next = [...footnotes];
     while (next.length < fnNum) next.push('');
     next[fnNum - 1] = text;
+    pushHistorySnap(value, next, blocks, 'typing', `fn:${fnNum}`);
     onChangeFootnotes(next);
   };
 
   const handleDeleteFootnote = (n1Based: number) => {
     const res = removeFootnoteAndRenumber(value, footnotes, n1Based);
+    const parsed = parseBlocksFromMarkdown(res.bodyMarkdown);
     lastSerializedRef.current = res.bodyMarkdown;
-    setBlocks(parseBlocksFromMarkdown(res.bodyMarkdown));
+    setBlocks(parsed);
+    pushHistorySnap(res.bodyMarkdown, res.footnotes, parsed, 'discrete');
     onChangeText(res.bodyMarkdown);
     onChangeFootnotes?.(res.footnotes);
     setAutoExpandFn(null);
@@ -749,18 +949,42 @@ export function MarkdownEditor({
     );
   }
 
+  const bottomPad = kbFocus.keyboardVisible
+    ? Math.max(SPACING.xl + 48, Math.round(kbFocus.keyboardHeight * 0.55) + 96)
+    : SPACING.xl + 40;
+
   return (
     <View style={s.container}>
-      {/* 顶部工具栏 */}
-      <View style={s.toolbar}>
+      {/* 顶部工具栏：左侧固定 撤销 / 重做，右侧横向滚动格式栏（始终保留键盘焦点） */}
+      <View style={s.toolbarRow}>
+        <View style={s.historyPinned}>
+          <Pressable
+            style={[s.histBtn, !historyMeta.canUndo && s.histBtnDisabled]}
+            onPress={handleUndo}
+            disabled={!historyMeta.canUndo}
+            accessibilityLabel="撤销"
+          >
+            <Text style={[s.histBtnText, !historyMeta.canUndo && s.histBtnTextDisabled]}>↶</Text>
+          </Pressable>
+          <Pressable
+            style={[s.histBtn, !historyMeta.canRedo && s.histBtnDisabled]}
+            onPress={handleRedo}
+            disabled={!historyMeta.canRedo}
+            accessibilityLabel="撤销撤销"
+          >
+            <Text style={[s.histBtnText, !historyMeta.canRedo && s.histBtnTextDisabled]}>↷</Text>
+          </Pressable>
+        </View>
+
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
-          keyboardShouldPersistTaps="handled"
+          keyboardShouldPersistTaps="always"
+          style={s.toolbarScroll}
         >
           <Pressable
             style={[s.toolBtn, s.toolBtnMode]}
-            onPress={() => setMode((m) => (m === 'blocks' ? 'raw' : 'blocks'))}
+            onPress={handleToggleMode}
           >
             <Text style={[s.toolText, s.toolTextAccent]}>
               {mode === 'blocks' ? '▣ 块编辑' : '≡ 纯文本'}
@@ -820,11 +1044,12 @@ export function MarkdownEditor({
         <ScrollView
           ref={scrollRef}
           style={s.scrollArea}
-          contentContainerStyle={s.rawScrollContent}
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="on-drag"
+          contentContainerStyle={[s.rawScrollContent, { paddingBottom: bottomPad }]}
+          keyboardShouldPersistTaps="always"
+          keyboardDismissMode={keepKeyboard ? 'none' : 'on-drag'}
           onLayout={restoreScroll}
           onContentSizeChange={restoreScroll}
+          onScrollBeginDrag={kbFocus.markManualScroll}
           scrollEventThrottle={32}
           onScroll={(e) => handleScroll(e.nativeEvent.contentOffset.y)}
         >
@@ -832,15 +1057,32 @@ export function MarkdownEditor({
             ref={rawInputRef}
             style={s.editor}
             value={value}
+            onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
+            onFocus={() => {
+              manualDismissRef.current = false;
+              kbFocus.notifyInputFocus({
+                node: rawInputRef.current,
+                text: value,
+                selectionStart: selectionRef.current.start,
+                lineHeight: FONT.lineHeight,
+              });
+            }}
             onChangeText={(t) => {
               lastSerializedRef.current = t;
+              const parsed = parseBlocksFromMarkdown(t);
+              pushHistorySnap(t, footnotes, parsed, 'typing', 'raw');
               onChangeText(t);
             }}
             onSelectionChange={(e) => {
-              selectionRef.current = {
-                start: e.nativeEvent.selection.start,
-                end: e.nativeEvent.selection.end,
-              };
+              const st = e.nativeEvent.selection.start;
+              const en = e.nativeEvent.selection.end;
+              selectionRef.current = { start: st, end: en };
+              kbFocus.notifySelectionChange({
+                node: rawInputRef.current,
+                text: value,
+                selectionStart: st,
+                lineHeight: FONT.lineHeight,
+              });
             }}
             placeholder={
               isKnowledge
@@ -860,12 +1102,13 @@ export function MarkdownEditor({
         <ScrollView
           ref={scrollRef}
           style={s.scrollArea}
-          contentContainerStyle={s.blocksContainer}
+          contentContainerStyle={[s.blocksContainer, { paddingBottom: bottomPad }]}
           scrollEnabled={!draggingBlockId && !fnDragLockScroll}
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="on-drag"
+          keyboardShouldPersistTaps="always"
+          keyboardDismissMode={keepKeyboard ? 'none' : 'on-drag'}
           onLayout={restoreScroll}
           onContentSizeChange={restoreScroll}
+          onScrollBeginDrag={kbFocus.markManualScroll}
           scrollEventThrottle={32}
           onScroll={(e) => handleScroll(e.nativeEvent.contentOffset.y)}
         >
@@ -942,7 +1185,13 @@ export function MarkdownEditor({
                           style={[s.blkBtn, s.blkBtnSplit]}
                           onPress={() => {
                             const sel = blockSelRef.current[blk.id];
-                            commitBlocks(splitTextBlockAtOffset(blocks, blk.id, sel?.start));
+                            const splitNext = splitTextBlockAtOffset(blocks, blk.id, sel?.start);
+                            const newSecond = splitNext[idx + 1];
+                            commitBlocks(splitNext, false, 'discrete');
+                            if (newSecond) {
+                              activeBlockIdRef.current = newSecond.id;
+                              refocusBlockInput(newSecond.id);
+                            }
                           }}
                         >
                           <Text style={s.blkBtnSplitText}>光标拆</Text>
@@ -951,7 +1200,11 @@ export function MarkdownEditor({
                       {canSplitPara && (
                         <Pressable
                           style={[s.blkBtn, s.blkBtnSplit]}
-                          onPress={() => commitBlocks(splitTextBlockByParagraphs(blocks, blk.id))}
+                          onPress={() => {
+                            const splitNext = splitTextBlockByParagraphs(blocks, blk.id);
+                            commitBlocks(splitNext, false, 'discrete');
+                            refocusBlockInput(splitNext[idx]?.id ?? blk.id);
+                          }}
                         >
                           <Text style={s.blkBtnSplitText}>拆段</Text>
                         </Pressable>
@@ -959,7 +1212,15 @@ export function MarkdownEditor({
                       {blk.type === 'text' && prevIsText && (
                         <Pressable
                           style={s.blkBtn}
-                          onPress={() => commitBlocks(mergeTextBlockWithPrev(blocks, blk.id))}
+                          onPress={() => {
+                            const merged = mergeTextBlockWithPrev(blocks, blk.id);
+                            commitBlocks(merged, false, 'discrete');
+                            const targetId = merged[Math.max(0, idx - 1)]?.id ?? null;
+                            if (targetId) {
+                              activeBlockIdRef.current = targetId;
+                              refocusBlockInput(targetId);
+                            }
+                          }}
                         >
                           <Text style={s.blkBtnText}>并上</Text>
                         </Pressable>
@@ -1016,15 +1277,26 @@ export function MarkdownEditor({
                           </Text>
                         ) : null}
                         <TextInput
+                          ref={(node) => { blockInputRefs.current[blk.id] = node; }}
                           style={[
                             s.headingInput,
                             { fontSize: HEADING_FONT_SIZES[blk.level ?? 2] },
                           ]}
                           value={blk.content}
+                          onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
                           onFocus={() => {
+                            manualDismissRef.current = false;
                             activeBlockIdRef.current = blk.id;
+                            kbFocus.notifyInputFocus({
+                              node: blockInputRefs.current[blk.id] ?? null,
+                              text: blk.content,
+                            });
                           }}
-                          onChangeText={(v) => updateBlock(blk.id, { content: v })}
+                          onChangeText={(v) => updateBlock(blk.id, { content: v }, false, 'typing')}
+                          blurOnSubmit={false}
+                          onSubmitEditing={() => {
+                            insertBlockAfterFocus({ id: nextBlockId(), type: 'text', content: '' }, true);
+                          }}
                           placeholder={`输入 H${blk.level ?? 2} 标题文字…`}
                           placeholderTextColor={colors.textLight}
                         />
@@ -1033,10 +1305,19 @@ export function MarkdownEditor({
                   ) : blk.type === 'math' ? (
                     <MathBlockCard
                       content={blk.content}
+                      registerInput={(node) => { blockInputRefs.current[blk.id] = node; }}
+                      onTapY={(y) => kbFocus.recordTapY(y)}
                       onFocus={() => {
+                        manualDismissRef.current = false;
                         activeBlockIdRef.current = blk.id;
                       }}
-                      onChange={(v) => updateBlock(blk.id, { content: v })}
+                      onFocusNode={(node, txt) => {
+                        kbFocus.notifyInputFocus({ node, text: txt, lineHeight: 20 });
+                      }}
+                      onSelectionMeta={(node, txt, st) => {
+                        kbFocus.notifySelectionChange({ node, text: txt, selectionStart: st, lineHeight: 20 });
+                      }}
+                      onChange={(v, kind = 'typing') => updateBlock(blk.id, { content: v }, false, kind)}
                       onOpenSymbols={() => {
                         activeBlockIdRef.current = blk.id;
                         setSymbolsVisible(true);
@@ -1056,9 +1337,17 @@ export function MarkdownEditor({
                         路径：{blk.content}
                       </Text>
                       <TextInput
+                        ref={(node) => { blockInputRefs.current[blk.id] = node; }}
                         style={s.inlineField}
                         value={blk.title ?? ''}
-                        onChangeText={(v) => updateBlock(blk.id, { title: v })}
+                        onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
+                        onFocus={() => {
+                          manualDismissRef.current = false;
+                          activeBlockIdRef.current = blk.id;
+                          kbFocus.notifyInputFocus({ node: blockInputRefs.current[blk.id] ?? null });
+                        }}
+                        onChangeText={(v) => updateBlock(blk.id, { title: v }, false, 'typing')}
+                        blurOnSubmit={false}
                         placeholder="图片描述 (alt)"
                         placeholderTextColor={colors.textLight}
                       />
@@ -1094,7 +1383,9 @@ export function MarkdownEditor({
                         <TextInput
                           style={[s.inlineField, { flex: 1, marginBottom: 0 }]}
                           value={blk.title ?? ''}
-                          onChangeText={(v) => updateBlock(blk.id, { title: v })}
+                          onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
+                          onChangeText={(v) => updateBlock(blk.id, { title: v }, false, 'typing')}
+                          blurOnSubmit={false}
                           placeholder="折叠块标题"
                           placeholderTextColor={colors.textLight}
                         />
@@ -1111,9 +1402,28 @@ export function MarkdownEditor({
                       </View>
                       {!collapsedDetails[blk.id] && (
                         <TextInput
+                          ref={(node) => { blockInputRefs.current[blk.id] = node; }}
                           style={s.blockInput}
                           value={blk.content}
-                          onChangeText={(v) => updateBlock(blk.id, { content: v })}
+                          onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
+                          onFocus={() => {
+                            manualDismissRef.current = false;
+                            activeBlockIdRef.current = blk.id;
+                            kbFocus.notifyInputFocus({
+                              node: blockInputRefs.current[blk.id] ?? null,
+                              text: blk.content,
+                              lineHeight: FONT.lineHeight,
+                            });
+                          }}
+                          onSelectionChange={(e) => {
+                            kbFocus.notifySelectionChange({
+                              node: blockInputRefs.current[blk.id] ?? null,
+                              text: blk.content,
+                              selectionStart: e.nativeEvent.selection.start,
+                              lineHeight: FONT.lineHeight,
+                            });
+                          }}
+                          onChangeText={(v) => updateBlock(blk.id, { content: v }, false, 'typing')}
                           placeholder="填写折叠块内部内容…"
                           placeholderTextColor={colors.textLight}
                           multiline
@@ -1127,15 +1437,36 @@ export function MarkdownEditor({
                       <TextInput
                         style={s.inlineField}
                         value={blk.title ?? ''}
-                        onChangeText={(v) => updateBlock(blk.id, { title: v })}
+                        onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
+                        onChangeText={(v) => updateBlock(blk.id, { title: v }, false, 'typing')}
+                        blurOnSubmit={false}
                         placeholder="语言（如 js / python / html）"
                         placeholderTextColor={colors.textLight}
                         autoCapitalize="none"
                       />
                       <TextInput
+                        ref={(node) => { blockInputRefs.current[blk.id] = node; }}
                         style={[s.blockInput, s.monoInput]}
                         value={blk.content}
-                        onChangeText={(v) => updateBlock(blk.id, { content: v })}
+                        onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
+                        onFocus={() => {
+                          manualDismissRef.current = false;
+                          activeBlockIdRef.current = blk.id;
+                          kbFocus.notifyInputFocus({
+                            node: blockInputRefs.current[blk.id] ?? null,
+                            text: blk.content,
+                            lineHeight: FONT.lineHeight,
+                          });
+                        }}
+                        onSelectionChange={(e) => {
+                          kbFocus.notifySelectionChange({
+                            node: blockInputRefs.current[blk.id] ?? null,
+                            text: blk.content,
+                            selectionStart: e.nativeEvent.selection.start,
+                            lineHeight: FONT.lineHeight,
+                          });
+                        }}
+                        onChangeText={(v) => updateBlock(blk.id, { content: v }, false, 'typing')}
                         placeholder="输入代码…"
                         placeholderTextColor={colors.textLight}
                         multiline
@@ -1152,6 +1483,10 @@ export function MarkdownEditor({
                       footnotes={footnotes}
                       allowFootnotes={!isKnowledge}
                       italic={blk.type === 'quote-box'}
+                      keepKeyboard={keepKeyboard}
+                      keyboardVisible={kbFocus.keyboardVisible}
+                      registerPrimaryInput={(node) => { blockInputRefs.current[blk.id] = node; }}
+                      onTapY={(y) => kbFocus.recordTapY(y)}
                       placeholder={
                         blk.type === 'text'
                           ? isKnowledge
@@ -1162,16 +1497,33 @@ export function MarkdownEditor({
                       autoExpandFn={autoExpandFn?.blockId === blk.id ? autoExpandFn.num : null}
                       onClearAutoExpand={() => setAutoExpandFn(null)}
                       onFocus={() => {
+                        manualDismissRef.current = false;
                         activeBlockIdRef.current = blk.id;
+                      }}
+                      onFocusNode={(node, txt, selSt) => {
+                        kbFocus.notifyInputFocus({
+                          node,
+                          text: txt,
+                          selectionStart: selSt,
+                          lineHeight: FONT.lineHeight,
+                        });
                       }}
                       onSelectionOffset={(st, en) => {
                         activeBlockIdRef.current = blk.id;
                         blockSelRef.current[blk.id] = { start: st, end: en };
                       }}
-                      onChangeContent={(v) => updateBlock(blk.id, { content: v })}
+                      onSelectionMeta={(node, txt, st) => {
+                        kbFocus.notifySelectionChange({
+                          node,
+                          text: txt,
+                          selectionStart: st,
+                          lineHeight: FONT.lineHeight,
+                        });
+                      }}
+                      onChangeContent={(v) => updateBlock(blk.id, { content: v }, false, 'typing')}
                       onUpdateFootnoteText={handleUpdateFootnoteText}
                       onDeleteFootnote={handleDeleteFootnote}
-                      onMoveFootnoteCommit={(v) => updateBlock(blk.id, { content: v }, true)}
+                      onMoveFootnoteCommit={(v) => updateBlock(blk.id, { content: v }, true, 'discrete')}
                       onDragLockScroll={setFnDragLockScroll}
                     />
                   )}
@@ -1188,7 +1540,8 @@ export function MarkdownEditor({
               onPress={() => {
                 const nb: EditorBlock = { id: nextBlockId(), type: 'text', content: '' };
                 activeBlockIdRef.current = nb.id;
-                commitBlocks([...blocks, nb]);
+                commitBlocks([...blocks, nb], false, 'discrete');
+                refocusBlockInput(nb.id, true);
               }}
             >
               <Text style={s.addBlockText}>+ 正文段</Text>
@@ -1198,7 +1551,8 @@ export function MarkdownEditor({
               onPress={() => {
                 const nb: EditorBlock = { id: nextBlockId(), type: 'heading', level: 2, content: '' };
                 activeBlockIdRef.current = nb.id;
-                commitBlocks([...blocks, nb]);
+                commitBlocks([...blocks, nb], false, 'discrete');
+                refocusBlockInput(nb.id, true);
               }}
             >
               <Text style={s.addBlockText}>+ 标题块</Text>
@@ -1208,7 +1562,8 @@ export function MarkdownEditor({
               onPress={() => {
                 const nb: EditorBlock = { id: nextBlockId(), type: 'math', content: '' };
                 activeBlockIdRef.current = nb.id;
-                commitBlocks([...blocks, nb]);
+                commitBlocks([...blocks, nb], false, 'discrete');
+                refocusBlockInput(nb.id, true);
               }}
             >
               <Text style={s.addBlockText}>+ 公式块</Text>
@@ -1217,11 +1572,28 @@ export function MarkdownEditor({
         </ScrollView>
       )}
 
-      {/* 底部作者实写字数统计 */}
-      <Text style={s.counter}>
-        正文 {wordStats.bodyChars} 字
-        {wordStats.footnoteChars > 0 ? ` · 脚注 ${wordStats.footnoteChars} 字 · 共 ${wordStats.totalChars} 字` : ''}
-      </Text>
+      {/* 底部状态栏：键盘常驻开关 + 手动收起按钮 + 作者实写字数统计 */}
+      <View style={s.statusBar}>
+        <View style={s.kbControls}>
+          <Pressable
+            style={[s.kbBtn, keepKeyboard && s.kbBtnOn]}
+            onPress={() => setKeepKeyboard((v) => !v)}
+          >
+            <Text style={[s.kbBtnText, keepKeyboard && s.kbBtnTextOn]}>
+              {keepKeyboard ? '键盘常驻:开' : '键盘常驻:关'}
+            </Text>
+          </Pressable>
+          {kbFocus.keyboardVisible && (
+            <Pressable style={s.kbHideBtn} onPress={dismissKeyboardManually}>
+              <Text style={s.kbHideText}>▾ 收起键盘</Text>
+            </Pressable>
+          )}
+        </View>
+        <Text style={s.counterText}>
+          正文 {wordStats.bodyChars} 字
+          {wordStats.footnoteChars > 0 ? ` · 脚注 ${wordStats.footnoteChars} 字` : ''}
+        </Text>
+      </View>
 
       {/* 资产与图片索引弹窗 */}
       <AssetPickerModal
@@ -1334,13 +1706,41 @@ export function MarkdownEditor({
 const createStyles = (COLORS: Palette) =>
   StyleSheet.create({
     container: { flex: 1 },
-    toolbar: {
+    toolbarRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
       borderBottomWidth: 1,
       borderColor: COLORS.border,
       backgroundColor: COLORS.bgSubtle,
       paddingVertical: SPACING.xs,
       paddingHorizontal: SPACING.sm,
     },
+    historyPinned: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      paddingRight: SPACING.xs + 2,
+      marginRight: SPACING.xs + 2,
+      borderRightWidth: 1,
+      borderColor: COLORS.border,
+    },
+    histBtn: {
+      borderWidth: 1,
+      borderColor: COLORS.accent,
+      backgroundColor: COLORS.infoBg,
+      paddingVertical: 4,
+      paddingHorizontal: 9,
+      justifyContent: 'center',
+      alignItems: 'center',
+    },
+    histBtnDisabled: {
+      borderColor: COLORS.border,
+      backgroundColor: COLORS.bg,
+      opacity: 0.4,
+    },
+    histBtnText: { fontSize: 14, color: COLORS.accent, fontWeight: '700' },
+    histBtnTextDisabled: { color: COLORS.textLight },
+    toolbarScroll: { flex: 1 },
     toolBtn: {
       borderWidth: 1,
       borderColor: COLORS.border,
@@ -1575,14 +1975,47 @@ const createStyles = (COLORS: Palette) =>
       backgroundColor: COLORS.bgSubtle,
     },
     addBlockText: { fontSize: 12.5, color: COLORS.textSecondary, fontWeight: '600' },
-    counter: {
-      textAlign: 'right',
-      fontSize: 12,
-      color: COLORS.textLight,
-      padding: SPACING.xs,
+    statusBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: SPACING.xs,
+      paddingHorizontal: SPACING.sm,
+      paddingVertical: 5,
       backgroundColor: COLORS.bgSubtle,
       borderTopWidth: 1,
       borderColor: COLORS.border,
+    },
+    kbControls: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+    },
+    kbBtn: {
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      backgroundColor: COLORS.bg,
+      paddingHorizontal: 7,
+      paddingVertical: 2,
+    },
+    kbBtnOn: {
+      borderColor: COLORS.accent,
+      backgroundColor: COLORS.infoBg,
+    },
+    kbBtnText: { fontSize: 11, color: COLORS.textLight, fontWeight: '600' },
+    kbBtnTextOn: { color: COLORS.accent },
+    kbHideBtn: {
+      borderWidth: 1,
+      borderColor: COLORS.accent,
+      backgroundColor: COLORS.accent,
+      paddingHorizontal: 7,
+      paddingVertical: 2,
+    },
+    kbHideText: { fontSize: 11, color: '#fff', fontWeight: '700' },
+    counterText: {
+      fontSize: 11.5,
+      color: COLORS.textLight,
+      textAlign: 'right',
     },
     modalOverlay: {
       flex: 1,

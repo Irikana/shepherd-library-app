@@ -2,7 +2,7 @@
   "expo": {
     "name": "SlyWrite",
     "slug": "shepherd-library-app",
-    "version": "0.0.24",
+    "version": "0.0.25",
     "orientation": "portrait",
     "scheme": "shepherd-library",
     "userInterfaceStyle": "automatic",
@@ -14,6 +14,7 @@
     },
     "android": {
       "package": "io.github.irikana.shepherdlibrary",
+      "softwareKeyboardLayoutMode": "resize",
       "permissions": ["android.permission.REQUEST_INSTALL_PACKAGES"],
       "icon": "./src/assets/shephrdsLibraryWriteWithBackround.png",
       "adaptiveIcon": {

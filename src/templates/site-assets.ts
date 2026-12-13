@@ -3,8 +3,9 @@
 // 与「主题预应用脚本」（在首屏绘制前把用户偏好写到 <html> 的 data-sl-* 属性上，避免主题闪烁）。
 // 站点侧实现见 Irikana.github.io/css/library-refit.css 与 js/library-dynamic.js（SitePref / TopBar 模块）。
 
-/** 精修样式表在仓库中的路径（相对站点根） */
+/** 精修样式表与文章 Markdown 独立渲染域样式表在仓库中的路径（相对站点根） */
 export const SITE_REFIT_CSS = 'css/library-refit.css';
+export const SITE_ARTICLE_MD_CSS = 'css/article-markdown.css';
 
 /** 主题预应用脚本（与页面内注入内容逐字一致，勿随意改动） */
 export const SITE_THEME_BOOT =
@@ -17,9 +18,13 @@ export const SITE_THEME_BOOT =
   "h.setAttribute('data-sl-variant',(m==='dark'||(m==='system'&&k))?'dark':'light')})();";
 
 /**
- * 生成 head 中紧随 style.css 的两行附加标签
+ * 生成 head 中紧随 style.css 的附加标签（精修层 + 文章 Markdown 渲染域样式 + 主题预应用）
  * @param rootPrefix 站点根相对前缀（如 '../../'，与 style.css 使用同一前缀）
  */
 export function siteHeadExtras(rootPrefix: string): string {
-  return `<link rel="stylesheet" href="${rootPrefix}${SITE_REFIT_CSS}">\n  <script>${SITE_THEME_BOOT}</script>`;
+  return (
+    `<link rel="stylesheet" href="${rootPrefix}${SITE_REFIT_CSS}">\n` +
+    `  <link rel="stylesheet" href="${rootPrefix}${SITE_ARTICLE_MD_CSS}">\n` +
+    `  <script>${SITE_THEME_BOOT}</script>`
+  );
 }
