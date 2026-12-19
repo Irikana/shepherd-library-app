@@ -6,7 +6,7 @@ import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
 import { MetaForm } from '../../src/components/MetaForm';
 import { MarkdownEditor } from '../../src/components/MarkdownEditor';
-import { useComposeStore } from '../../src/store/compose-store';
+import { formContentFingerprint, useComposeStore } from '../../src/store/compose-store';
 import { useConfigStore } from '../../src/store/config-store';
 import { useDraftsStore, articleFormEdited, draftKindOf } from '../../src/store/drafts-store';
 import { generateArticleHtml } from '../../src/templates/article';
@@ -27,10 +27,35 @@ type Tab = 'meta' | 'body';
 /** 文件名字符非法（仓库路径安全） */
 const INVALID_PATH_CHARS = /[\\/\u0000-\u001f<>:"|?*]|\.\./;
 
-/** 把当前会话表单落盘为草稿（真正编辑过才进草稿箱，全部撤销回默认值则清掉该草稿） */
-function persistDraft(form: ArticleFormData, draftId: string | null): void {
+/** 把当前会话表单落盘为草稿：
+ * - 预上线继续撰写带基线快照：仅在相对预上线原稿真实改动后才写入（点开查看/未改动不产生冗余草稿）
+ * - 新建/常规草稿：真正编辑过才进草稿箱，全部撤销回默认值则清掉该草稿
+ */
+function persistDraft(
+  form: ArticleFormData,
+  draftId: string | null,
+  draftBaseline: string | null,
+  sessionDraftSaved: boolean,
+): void {
   if (!draftId) return;
   const drafts = useDraftsStore.getState();
+  if (draftBaseline !== null) {
+    const modified = formContentFingerprint(form) !== draftBaseline;
+    if (modified) {
+      if (!sessionDraftSaved) useComposeStore.getState().setSessionDraftSaved(true);
+      void drafts.upsert({
+        id: draftId,
+        title: form.title.trim() || (form.entryType === 'knowledge' ? '未命名词条' : '未命名'),
+        updatedAt: Date.now(),
+        form,
+        kind: draftKindOf(form),
+      });
+    } else if (sessionDraftSaved) {
+      useComposeStore.getState().setSessionDraftSaved(false);
+      void drafts.remove(draftId);
+    }
+    return;
+  }
   if (articleFormEdited(form)) {
     void drafts.upsert({
       id: draftId,
@@ -202,20 +227,24 @@ export function ComposeScreen({ entryType }: { entryType?: EntryType }) {
     }
   }, [entryType]);
 
-  // 自动保存草稿（防抖）：只有真正编辑过才计入草稿箱，全部撤销回默认值则清掉该草稿
+  // 自动保存草稿（防抖）：只有真正编辑过才计入草稿箱，预上线未改动不生成冗余草稿
   const draftId = useComposeStore((st) => st.draftId);
+  const draftBaseline = useComposeStore((st) => st.draftBaseline);
   useEffect(() => {
     if (!draftId) return;
-    const t = setTimeout(() => persistDraft(form, draftId), 600);
+    const t = setTimeout(() => {
+      const st = useComposeStore.getState();
+      persistDraft(st.form, st.draftId, st.draftBaseline, st.sessionDraftSaved);
+    }, 600);
     return () => clearTimeout(t);
-  }, [form, draftId]);
+  }, [form, draftId, draftBaseline]);
 
   // 退出撰写页（组件卸载）：把最后一次编辑落盘，并结束会话——
   // 这样「返回后再点入口」得到的一定是新草稿，不会出现「看似新稿实则续写旧草稿」
   useEffect(
     () => () => {
       const st = useComposeStore.getState();
-      persistDraft(st.form, st.draftId);
+      persistDraft(st.form, st.draftId, st.draftBaseline, st.sessionDraftSaved);
       st.endSession();
     },
     [],
@@ -291,7 +320,7 @@ export function ComposeScreen({ entryType }: { entryType?: EntryType }) {
       return;
     }
 
-    if (form.isNews && useComposeStore.getState().newsKind === 'poster' && !useComposeStore.getState().posterBase64) {
+    if (!form.prelaunch && form.isNews && useComposeStore.getState().newsKind === 'poster' && !useComposeStore.getState().posterBase64) {
       Alert.alert('请选择海报图片', '海报新闻需要一张海报图片。');
       return;
     }

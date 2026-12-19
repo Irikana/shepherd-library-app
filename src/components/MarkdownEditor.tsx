@@ -27,6 +27,7 @@ import { ReadOnlyText } from './ReadOnlyText';
 import { AssetPickerModal, type AssetPickResult } from './AssetPickerModal';
 import { InlineFootnoteText } from './InlineFootnoteText';
 import { MathBlockCard } from './MathBlockCard';
+import { FastScrollSlider } from './FastScrollSlider';
 import { useTemplatesStore } from '../store/templates-store';
 import { SITE_BASE_URL } from '../lib/config';
 import { countAuthorWords } from '../lib/word-count';
@@ -317,7 +318,53 @@ function resolveImagePreviewUrl(src: string, currentDir: string): string | null 
   return `${SITE_BASE_URL}/${baseParts.map(encodeURIComponent).join('/')}`;
 }
 
-/** 块卡片专用拖动手柄（PanResponder 接管垂直拖拽，拖动时锁定外层 ScrollView） */
+/** 块间快捷插入面板的候选项（知识词条自动过滤不适用项） */
+interface BlockInsertOption {
+  key: BlockType | 'asset';
+  label: string;
+  articleOnly?: boolean;
+}
+
+const BLOCK_INSERT_OPTIONS: BlockInsertOption[] = [
+  { key: 'text', label: '正文段' },
+  { key: 'heading', label: 'H 标题' },
+  { key: 'math', label: '$$ 公式' },
+  { key: 'asset', label: '◩ 资产/图' },
+  { key: 'blue-box', label: '蓝框' },
+  { key: 'quote-box', label: '灰引' },
+  { key: 'red-box', label: '红警', articleOnly: true },
+  { key: 'callout', label: '※ 提示', articleOnly: true },
+  { key: 'details', label: '▾ 折叠', articleOnly: true },
+  { key: 'code', label: '{ } 代码' },
+  { key: 'hr', label: '— 分割线' },
+];
+
+function createEmptyBlock(type: BlockType, headingLevel: HeadingLevel = 2): EditorBlock {
+  switch (type) {
+    case 'heading':
+      return { id: nextBlockId(), type: 'heading', level: headingLevel, content: '' };
+    case 'math':
+      return { id: nextBlockId(), type: 'math', content: '' };
+    case 'blue-box':
+      return { id: nextBlockId(), type: 'blue-box', content: '内容' };
+    case 'quote-box':
+      return { id: nextBlockId(), type: 'quote-box', content: '引用或参考内容' };
+    case 'red-box':
+      return { id: nextBlockId(), type: 'red-box', content: '警告内容（请谨慎使用）' };
+    case 'callout':
+      return { id: nextBlockId(), type: 'callout', content: '提示内容' };
+    case 'details':
+      return { id: nextBlockId(), type: 'details', title: '标题', content: '' };
+    case 'code':
+      return { id: nextBlockId(), type: 'code', title: 'js', content: '' };
+    case 'hr':
+      return { id: nextBlockId(), type: 'hr', content: '---' };
+    default:
+      return { id: nextBlockId(), type: 'text', content: '' };
+  }
+}
+
+/** 块卡片专用拖动手柄（PanResponder 接管垂直拖拽，拖动时锁定外层 ScrollView，回传屏幕 pageY 供边缘加速滚动） */
 function BlockDragHandle({
   active,
   onStart,
@@ -326,8 +373,8 @@ function BlockDragHandle({
   colors,
 }: {
   active: boolean;
-  onStart: () => void;
-  onMove: (dy: number) => void;
+  onStart: (pageY: number) => void;
+  onMove: (dy: number, pageY: number) => void;
   onEnd: (dy: number) => void;
   colors: Palette;
 }) {
@@ -340,11 +387,13 @@ function BlockDragHandle({
       PanResponder.create({
         onStartShouldSetPanResponder: () => true,
         onMoveShouldSetPanResponder: () => true,
-        onPanResponderGrant: () => {
-          cbRef.current.onStart();
+        onPanResponderTerminationRequest: () => false,
+        onPanResponderGrant: (e) => {
+          cbRef.current.onStart(e.nativeEvent.pageY);
         },
-        onPanResponderMove: (_e, g) => {
-          cbRef.current.onMove(g.dy);
+        onPanResponderMove: (e, g) => {
+          const py = g.moveY > 0 ? g.moveY : e.nativeEvent.pageY;
+          cbRef.current.onMove(g.dy, py);
         },
         onPanResponderRelease: (_e, g) => {
           cbRef.current.onEnd(g.dy);
@@ -403,12 +452,49 @@ export function MarkdownEditor({
   const [keepKeyboard, setKeepKeyboard] = useState(true);
   const manualDismissRef = useRef(false);
 
-  // 块级拖动状态（PanResponder + Animated 实时跟随）
+  // 块级拖动状态（PanResponder + Animated 实时跟随 + 屏幕上下边缘自动加速滚动）
   const [draggingBlockId, setDraggingBlockId] = useState<string | null>(null);
   const [dropTargetIndex, setDropTargetIndex] = useState<number | null>(null);
+  const [autoScrollDir, setAutoScrollDir] = useState<-1 | 0 | 1>(0);
   const [fnDragLockScroll, setFnDragLockScroll] = useState(false);
   const dragAnimY = useRef(new Animated.Value(0)).current;
   const blockLayoutsRef = useRef<Record<string, { y: number; height: number }>>({});
+  const blocksRef = useRef<EditorBlock[]>(blocks);
+  blocksRef.current = blocks;
+
+  // 块间插入槽状态（null = 未展开；0..blocks.length 表示在对应索引前插入）
+  const [insertSlotIndex, setInsertSlotIndex] = useState<number | null>(null);
+  const assetInsertIndexRef = useRef<number | null>(null);
+
+  // 软件内快速滑块所需的视口/内容尺寸与滚动状态
+  const scrollWrapRef = useRef<View>(null);
+  const [viewportH, setViewportH] = useState(0);
+  const [contentH, setContentH] = useState(0);
+  const [scrollYState, setScrollYState] = useState(scrollPosition ?? 0);
+  const [sliderDragging, setSliderDragging] = useState(false);
+  const viewportHRef = useRef(0);
+  const contentHRef = useRef(0);
+
+  // 拖动边缘加速滚动运行时 ref（rAF 循环直接读最新值，避免闭包过期）
+  const dragViewportWinRef = useRef<{ top: number; bottom: number; height: number }>({
+    top: 0,
+    bottom: 0,
+    height: 0,
+  });
+  const dragMetaRef = useRef<{
+    blockId: string;
+    fromIdx: number;
+    startScrollY: number;
+    fingerDy: number;
+    fingerPageY: number;
+    dropIdx: number;
+  } | null>(null);
+  const edgeAutoScrollRef = useRef<{
+    rafId: number | null;
+    dir: -1 | 0 | 1;
+    zoneEnteredAt: number;
+    lastTickAt: number;
+  }>({ rafId: null, dir: 0, zoneEnteredAt: 0, lastTickAt: 0 });
 
   // 刚插入的新脚注自动展开（块 ID + 脚注编号）
   const [autoExpandFn, setAutoExpandFn] = useState<{ blockId: string; num: number } | null>(null);
@@ -496,6 +582,15 @@ export function MarkdownEditor({
     if (editable) restoredRef.current = false;
   }, [editable, mode]);
 
+  useEffect(() => {
+    return () => {
+      if (edgeAutoScrollRef.current.rafId !== null) {
+        cancelAnimationFrame(edgeAutoScrollRef.current.rafId);
+        edgeAutoScrollRef.current.rafId = null;
+      }
+    };
+  }, []);
+
   const restoreScroll = () => {
     if (!restoredRef.current && currentScrollY > 0) {
       restoredRef.current = true;
@@ -507,6 +602,7 @@ export function MarkdownEditor({
 
   const handleScroll = (y: number) => {
     localScrollRef.current = y;
+    setScrollYState(y);
     onScroll?.(y);
   };
 
@@ -537,6 +633,7 @@ export function MarkdownEditor({
   const handleToggleMode = () => {
     const wasOpen = kbFocus.kbVisibleRef.current && keepKeyboard && !manualDismissRef.current;
     const nextMode = mode === 'blocks' ? 'raw' : 'blocks';
+    setInsertSlotIndex(null);
     setMode(nextMode);
     if (wasOpen) {
       setTimeout(() => {
@@ -665,14 +762,15 @@ export function MarkdownEditor({
     commitBlocks(next, true);
   };
 
-  const computeDropIndex = (fromIdx: number, blockId: string, dy: number): number => {
+  const computeDropIndex = (fromIdx: number, blockId: string, effectiveDy: number): number => {
+    const curBlocks = blocksRef.current;
     const lay = blockLayoutsRef.current[blockId];
     if (!lay) return fromIdx;
-    const draggedCenter = lay.y + lay.height / 2 + dy;
+    const draggedCenter = lay.y + lay.height / 2 + effectiveDy;
     let target = fromIdx;
-    for (let i = 0; i < blocks.length; i++) {
+    for (let i = 0; i < curBlocks.length; i++) {
       if (i === fromIdx) continue;
-      const other = blockLayoutsRef.current[blocks[i].id];
+      const other = blockLayoutsRef.current[curBlocks[i].id];
       if (!other) continue;
       const mid = other.y + other.height / 2;
       if (i < fromIdx && draggedCenter < mid) {
@@ -684,19 +782,146 @@ export function MarkdownEditor({
     return target;
   };
 
-  const startBlockDrag = (blockId: string, idx: number) => {
+  const stopEdgeAutoScroll = () => {
+    const st = edgeAutoScrollRef.current;
+    if (st.rafId !== null) {
+      cancelAnimationFrame(st.rafId);
+      st.rafId = null;
+    }
+    if (st.dir !== 0) {
+      st.dir = 0;
+      st.zoneEnteredAt = 0;
+      setAutoScrollDir(0);
+    }
+  };
+
+  /** 计算手指位于屏幕上方/下方边缘加速区时的滚动方向与进入深度（0 表示未触发边缘加速） */
+  const evalDragEdgeZone = (pageY: number): { dir: -1 | 0 | 1; depth: number } => {
+    const vp = dragViewportWinRef.current;
+    if (vp.height <= 40 || pageY <= 0) return { dir: 0, depth: 0 };
+    const edgeZone = Math.min(104, Math.max(60, vp.height * 0.22));
+    if (pageY < vp.top + edgeZone) {
+      const depth = Math.max(0, Math.min(1.5, (vp.top + edgeZone - pageY) / edgeZone));
+      return { dir: -1, depth };
+    }
+    if (pageY > vp.bottom - edgeZone) {
+      const depth = Math.max(0, Math.min(1.5, (pageY - (vp.bottom - edgeZone)) / edgeZone));
+      return { dir: 1, depth };
+    }
+    return { dir: 0, depth: 0 };
+  };
+
+  /** rAF 驱动的拖动边缘加速滚动循环：离边缘越近 + 持续停留越久，滚动速度平滑递增 */
+  const runEdgeAutoScrollTick = () => {
+    const meta = dragMetaRef.current;
+    const st = edgeAutoScrollRef.current;
+    if (!meta) {
+      stopEdgeAutoScroll();
+      return;
+    }
+    const { dir, depth } = evalDragEdgeZone(meta.fingerPageY);
+    if (dir === 0) {
+      stopEdgeAutoScroll();
+      return;
+    }
+
+    const now = Date.now();
+    if (st.dir !== dir) {
+      st.dir = dir;
+      st.zoneEnteredAt = now;
+      st.lastTickAt = now;
+      setAutoScrollDir(dir);
+    }
+
+    const dt = Math.min(48, Math.max(8, now - (st.lastTickAt || now)));
+    st.lastTickAt = now;
+    const holdMs = Math.max(0, now - st.zoneEnteredAt);
+
+    // 空间二次加速（越贴边越快） × 停留时间渐进加速（最高约 3.8 倍），兼顾精细微调与长文高速穿越
+    const spatialFactor = 0.28 + 0.78 * depth * depth;
+    const timeBoost = 1 + Math.min(2.8, (holdMs / 800) * 1.6);
+    const step = dir * 5.5 * spatialFactor * timeBoost * (dt / 16.67);
+
+    const maxScroll = Math.max(0, contentHRef.current - viewportHRef.current);
+    const prevScroll = localScrollRef.current;
+    const nextScroll = Math.max(0, Math.min(maxScroll, prevScroll + step));
+
+    if (Math.abs(nextScroll - prevScroll) >= 0.5) {
+      localScrollRef.current = nextScroll;
+      setScrollYState(nextScroll);
+      onScroll?.(nextScroll);
+      scrollRef.current?.scrollTo({ y: nextScroll, animated: false });
+
+      const effectiveDy = meta.fingerDy + (nextScroll - meta.startScrollY);
+      dragAnimY.setValue(effectiveDy);
+      const nextDrop = computeDropIndex(meta.fromIdx, meta.blockId, effectiveDy);
+      if (nextDrop !== meta.dropIdx) {
+        meta.dropIdx = nextDrop;
+        setDropTargetIndex(nextDrop);
+      }
+    }
+
+    st.rafId = requestAnimationFrame(runEdgeAutoScrollTick);
+  };
+
+  const startBlockDrag = (blockId: string, idx: number, pageY: number) => {
+    stopEdgeAutoScroll();
+    setInsertSlotIndex(null);
+    kbFocus.markManualScroll();
     dragAnimY.setValue(0);
+    dragMetaRef.current = {
+      blockId,
+      fromIdx: idx,
+      startScrollY: localScrollRef.current,
+      fingerDy: 0,
+      fingerPageY: pageY,
+      dropIdx: idx,
+    };
+    scrollWrapRef.current?.measureInWindow((_x, y, _w, h) => {
+      if (h > 0) {
+        dragViewportWinRef.current = { top: y, bottom: y + h, height: h };
+      }
+    });
     setDraggingBlockId(blockId);
     setDropTargetIndex(idx);
   };
 
-  const moveBlockDrag = (blockId: string, fromIdx: number, dy: number) => {
-    dragAnimY.setValue(dy);
-    setDropTargetIndex(computeDropIndex(fromIdx, blockId, dy));
+  const moveBlockDrag = (blockId: string, fromIdx: number, dy: number, pageY: number) => {
+    const meta = dragMetaRef.current;
+    if (!meta || meta.blockId !== blockId) return;
+    meta.fingerDy = dy;
+    if (pageY > 0) meta.fingerPageY = pageY;
+
+    const effectiveDy = dy + (localScrollRef.current - meta.startScrollY);
+    dragAnimY.setValue(effectiveDy);
+    const nextDrop = computeDropIndex(fromIdx, blockId, effectiveDy);
+    if (nextDrop !== meta.dropIdx) {
+      meta.dropIdx = nextDrop;
+      setDropTargetIndex(nextDrop);
+    }
+
+    const { dir } = evalDragEdgeZone(meta.fingerPageY);
+    const st = edgeAutoScrollRef.current;
+    if (dir !== 0) {
+      if (st.rafId === null) {
+        st.dir = dir;
+        st.zoneEnteredAt = Date.now();
+        st.lastTickAt = Date.now();
+        setAutoScrollDir(dir);
+        st.rafId = requestAnimationFrame(runEdgeAutoScrollTick);
+      }
+    } else if (st.rafId !== null) {
+      stopEdgeAutoScroll();
+    }
   };
 
   const endBlockDrag = (blockId: string, fromIdx: number, dy: number) => {
-    const toIdx = computeDropIndex(fromIdx, blockId, dy);
+    stopEdgeAutoScroll();
+    const meta = dragMetaRef.current;
+    const startScrollY = meta?.startScrollY ?? localScrollRef.current;
+    const effectiveDy = dy + (localScrollRef.current - startScrollY);
+    const toIdx = computeDropIndex(fromIdx, blockId, effectiveDy);
+    dragMetaRef.current = null;
     dragAnimY.setValue(0);
     setDraggingBlockId(null);
     setDropTargetIndex(null);
@@ -707,19 +932,37 @@ export function MarkdownEditor({
 
   const deleteBlock = (id: string) => {
     const next = blocks.filter((b) => b.id !== id);
+    setInsertSlotIndex(null);
     commitBlocks(next, true);
+  };
+
+  const insertBlockAtIndex = (index: number, newBlk: EditorBlock, focusNew = true) => {
+    const next = [...blocks];
+    const clamped = Math.max(0, Math.min(next.length, index));
+    next.splice(clamped, 0, newBlk);
+    activeBlockIdRef.current = newBlk.id;
+    setInsertSlotIndex(null);
+    commitBlocks(next, false, 'discrete');
+    if (focusNew && newBlk.type !== 'hr') {
+      refocusBlockInput(newBlk.id, true);
+    }
   };
 
   const insertBlockAfterFocus = (newBlk: EditorBlock, focusNew = true) => {
     const idx = blocks.findIndex((b) => b.id === activeBlockIdRef.current);
-    const next = [...blocks];
-    const at = idx >= 0 ? idx + 1 : next.length;
-    next.splice(at, 0, newBlk);
-    activeBlockIdRef.current = newBlk.id;
-    commitBlocks(next, false, 'discrete');
-    if (focusNew) {
-      refocusBlockInput(newBlk.id, true);
+    const at = idx >= 0 ? idx + 1 : blocks.length;
+    insertBlockAtIndex(at, newBlk, focusNew);
+  };
+
+  const handleSlotInsertPick = (slotIdx: number, optKey: BlockType | 'asset') => {
+    if (optKey === 'asset') {
+      assetInsertIndexRef.current = slotIdx;
+      setAssetTargetBlockId(null);
+      setInsertSlotIndex(null);
+      setAssetPickerVisible(true);
+      return;
     }
+    insertBlockAtIndex(slotIdx, createEmptyBlock(optKey), true);
   };
 
   const applyRawInsert = (nextText: string, cursor: number, histKind: HistoryEditKind = 'discrete') => {
@@ -765,25 +1008,7 @@ export function MarkdownEditor({
       return;
     }
     if (action.blockType) {
-      const defaults: Partial<EditorBlock> =
-        action.blockType === 'heading'
-          ? { level: action.headingLevel ?? 2, content: '' }
-          : action.blockType === 'math'
-            ? { content: '' }
-            : action.blockType === 'blue-box'
-              ? { content: '内容' }
-              : action.blockType === 'quote-box'
-                ? { content: '引用或参考内容' }
-                : action.blockType === 'red-box'
-                  ? { content: '警告内容（请谨慎使用）' }
-                  : action.blockType === 'callout'
-                    ? { content: '提示内容' }
-                    : action.blockType === 'details'
-                      ? { title: '标题', content: '' }
-                      : action.blockType === 'code'
-                        ? { title: 'js', content: '' }
-                        : { content: '---' };
-      insertBlockAfterFocus({ id: nextBlockId(), type: action.blockType, content: '', ...defaults });
+      insertBlockAfterFocus(createEmptyBlock(action.blockType, action.headingLevel ?? 2));
       return;
     }
     applyTextToActiveBlock(action.insert);
@@ -894,6 +1119,8 @@ export function MarkdownEditor({
   };
 
   const handleAssetSelected = (res: AssetPickResult) => {
+    const pendingInsertIdx = assetInsertIndexRef.current;
+    assetInsertIndexRef.current = null;
     if (assetTargetBlockId) {
       updateBlock(assetTargetBlockId, {
         content: res.relPath,
@@ -911,13 +1138,18 @@ export function MarkdownEditor({
         const { start, end } = selectionRef.current;
         applyRawInsert(value.slice(0, start) + snippet + value.slice(end), start + snippet.length);
       } else {
-        insertBlockAfterFocus({
+        const imgBlk: EditorBlock = {
           id: nextBlockId(),
           type: 'image',
           title: res.altOrLabel,
           content: res.relPath,
           width: res.width,
-        });
+        };
+        if (pendingInsertIdx !== null) {
+          insertBlockAtIndex(pendingInsertIdx, imgBlk, true);
+        } else {
+          insertBlockAfterFocus(imgBlk);
+        }
       }
       return;
     }
@@ -925,6 +1157,8 @@ export function MarkdownEditor({
     if (mode === 'raw') {
       const { start, end } = selectionRef.current;
       applyRawInsert(value.slice(0, start) + linkSnippet + value.slice(end), start + linkSnippet.length);
+    } else if (pendingInsertIdx !== null) {
+      insertBlockAtIndex(pendingInsertIdx, { id: nextBlockId(), type: 'text', content: linkSnippet }, true);
     } else {
       applyTextToActiveBlock((b, st, en) => ({
         text: b.slice(0, st) + linkSnippet + b.slice(en),
@@ -1001,6 +1235,7 @@ export function MarkdownEditor({
           <Pressable
             style={[s.toolBtn, s.toolBtnTemplates]}
             onPress={() => {
+              assetInsertIndexRef.current = null;
               setAssetTargetBlockId(null);
               setAssetPickerVisible(true);
             }}
@@ -1039,538 +1274,660 @@ export function MarkdownEditor({
         </ScrollView>
       </View>
 
-      {/* 编辑区 */}
-      {mode === 'raw' ? (
-        <ScrollView
-          ref={scrollRef}
-          style={s.scrollArea}
-          contentContainerStyle={[s.rawScrollContent, { paddingBottom: bottomPad }]}
-          keyboardShouldPersistTaps="always"
-          keyboardDismissMode={keepKeyboard ? 'none' : 'on-drag'}
-          onLayout={restoreScroll}
-          onContentSizeChange={restoreScroll}
-          onScrollBeginDrag={kbFocus.markManualScroll}
-          scrollEventThrottle={32}
-          onScroll={(e) => handleScroll(e.nativeEvent.contentOffset.y)}
-        >
-          <TextInput
-            ref={rawInputRef}
-            style={s.editor}
-            value={value}
-            onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
-            onFocus={() => {
-              manualDismissRef.current = false;
-              kbFocus.notifyInputFocus({
-                node: rawInputRef.current,
-                text: value,
-                selectionStart: selectionRef.current.start,
-                lineHeight: FONT.lineHeight,
-              });
+      {/* 编辑区（含右侧软件内快速滑动滑块与拖动边缘加速指示） */}
+      <View ref={scrollWrapRef} style={s.scrollWrap}>
+        {mode === 'raw' ? (
+          <ScrollView
+            ref={scrollRef}
+            style={s.scrollArea}
+            contentContainerStyle={[s.rawScrollContent, { paddingBottom: bottomPad }]}
+            scrollEnabled={!sliderDragging}
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="always"
+            keyboardDismissMode={keepKeyboard ? 'none' : 'on-drag'}
+            onLayout={(e) => {
+              const h = e.nativeEvent.layout.height;
+              viewportHRef.current = h;
+              setViewportH(h);
+              restoreScroll();
             }}
-            onChangeText={(t) => {
-              lastSerializedRef.current = t;
-              const parsed = parseBlocksFromMarkdown(t);
-              pushHistorySnap(t, footnotes, parsed, 'typing', 'raw');
-              onChangeText(t);
+            onContentSizeChange={(_w, h) => {
+              contentHRef.current = h;
+              setContentH(h);
+              restoreScroll();
             }}
-            onSelectionChange={(e) => {
-              const st = e.nativeEvent.selection.start;
-              const en = e.nativeEvent.selection.end;
-              selectionRef.current = { start: st, end: en };
-              kbFocus.notifySelectionChange({
-                node: rawInputRef.current,
-                text: value,
-                selectionStart: st,
-                lineHeight: FONT.lineHeight,
-              });
+            onScrollBeginDrag={kbFocus.markManualScroll}
+            scrollEventThrottle={16}
+            onScroll={(e) => handleScroll(e.nativeEvent.contentOffset.y)}
+          >
+            <TextInput
+              ref={rawInputRef}
+              style={s.editor}
+              value={value}
+              onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
+              onFocus={() => {
+                manualDismissRef.current = false;
+                kbFocus.notifyInputFocus({
+                  node: rawInputRef.current,
+                  text: value,
+                  selectionStart: selectionRef.current.start,
+                  lineHeight: FONT.lineHeight,
+                });
+              }}
+              onChangeText={(t) => {
+                lastSerializedRef.current = t;
+                const parsed = parseBlocksFromMarkdown(t);
+                pushHistorySnap(t, footnotes, parsed, 'typing', 'raw');
+                onChangeText(t);
+              }}
+              onSelectionChange={(e) => {
+                const st = e.nativeEvent.selection.start;
+                const en = e.nativeEvent.selection.end;
+                selectionRef.current = { start: st, end: en };
+                kbFocus.notifySelectionChange({
+                  node: rawInputRef.current,
+                  text: value,
+                  selectionStart: st,
+                  lineHeight: FONT.lineHeight,
+                });
+              }}
+              placeholder={
+                isKnowledge
+                  ? '在此撰写词条正文（Markdown，支持 H1–H6 与 $$ 矩阵公式）…'
+                  : '在此撰写正文（Markdown，支持 H1–H6 与 $$ 矩阵公式）…'
+              }
+              placeholderTextColor={colors.textLight}
+              multiline
+              scrollEnabled={false}
+              textAlignVertical="top"
+              autoCapitalize="none"
+              autoCorrect={false}
+              showSoftInputOnFocus
+            />
+          </ScrollView>
+        ) : (
+          <ScrollView
+            ref={scrollRef}
+            style={s.scrollArea}
+            contentContainerStyle={[s.blocksContainer, { paddingBottom: bottomPad }]}
+            scrollEnabled={!draggingBlockId && !fnDragLockScroll && !sliderDragging}
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="always"
+            keyboardDismissMode={keepKeyboard ? 'none' : 'on-drag'}
+            onLayout={(e) => {
+              const h = e.nativeEvent.layout.height;
+              viewportHRef.current = h;
+              setViewportH(h);
+              restoreScroll();
             }}
-            placeholder={
-              isKnowledge
-                ? '在此撰写词条正文（Markdown，支持 H1–H6 与 $$ 矩阵公式）…'
-                : '在此撰写正文（Markdown，支持 H1–H6 与 $$ 矩阵公式）…'
-            }
-            placeholderTextColor={colors.textLight}
-            multiline
-            scrollEnabled={false}
-            textAlignVertical="top"
-            autoCapitalize="none"
-            autoCorrect={false}
-            showSoftInputOnFocus
-          />
-        </ScrollView>
-      ) : (
-        <ScrollView
-          ref={scrollRef}
-          style={s.scrollArea}
-          contentContainerStyle={[s.blocksContainer, { paddingBottom: bottomPad }]}
-          scrollEnabled={!draggingBlockId && !fnDragLockScroll}
-          keyboardShouldPersistTaps="always"
-          keyboardDismissMode={keepKeyboard ? 'none' : 'on-drag'}
-          onLayout={restoreScroll}
-          onContentSizeChange={restoreScroll}
-          onScrollBeginDrag={kbFocus.markManualScroll}
-          scrollEventThrottle={32}
-          onScroll={(e) => handleScroll(e.nativeEvent.contentOffset.y)}
-        >
-          {blocks.map((blk, idx) => {
-            const meta = BLOCK_META[blk.type];
-            const isDraggingThis = draggingBlockId === blk.id;
-            const showDropBefore =
-              draggingBlockId !== null &&
-              dropTargetIndex === idx &&
-              blocks.findIndex((b) => b.id === draggingBlockId) > idx;
-            const showDropAfter =
-              draggingBlockId !== null &&
-              dropTargetIndex === idx &&
-              blocks.findIndex((b) => b.id === draggingBlockId) < idx;
-
-            const boxStyle =
-              blk.type === 'blue-box'
-                ? s.cardBlue
-                : blk.type === 'quote-box'
-                  ? s.cardGrey
-                  : blk.type === 'red-box'
-                    ? s.cardRed
-                    : blk.type === 'callout'
-                      ? s.cardCallout
-                      : blk.type === 'heading'
-                        ? s.cardHeading
-                        : blk.type === 'math'
-                          ? s.cardMath
-                          : null;
-
-            const prevIsText = idx > 0 && blocks[idx - 1].type === 'text';
-            const canSplitPara =
-              blk.type === 'text' &&
-              (blk.content.includes('\n') || blk.content.trim().length >= 10);
-
-            return (
-              <React.Fragment key={blk.id}>
-                {showDropBefore && <View style={s.dropIndicator} />}
-                <Animated.View
-                  onLayout={(e) => {
-                    const { y, height } = e.nativeEvent.layout;
-                    blockLayoutsRef.current[blk.id] = { y, height };
-                  }}
-                  style={[
-                    s.blockCard,
-                    boxStyle,
-                    isDraggingThis && s.blockCardDragging,
-                    isDraggingThis && { transform: [{ translateY: dragAnimY }] },
-                  ]}
-                >
-                  {/* 块头部：真拖动手柄 + 类型标签 + 拆分/合并/微调/删除 */}
-                  <View style={s.blockHeader}>
-                    <View style={s.blockHeaderLeft}>
-                      <BlockDragHandle
-                        active={isDraggingThis}
-                        onStart={() => startBlockDrag(blk.id, idx)}
-                        onMove={(dy) => moveBlockDrag(blk.id, idx, dy)}
-                        onEnd={(dy) => endBlockDrag(blk.id, idx, dy)}
-                        colors={colors}
-                      />
-                      <Text style={s.blockBadge}>
-                        {blk.type === 'heading'
-                          ? `H${blk.level ?? 2}${headingNumbers[blk.id] ? ` · ${headingNumbers[blk.id]}` : ''}`
-                          : blk.type === 'callout'
-                            ? '※ 提示条'
-                            : meta.badge}
-                      </Text>
-                    </View>
-
-                    <View style={s.blockActions}>
-                      {/* 正文块拆分与合并操作 */}
-                      {blk.type === 'text' && blk.content.trim().length >= 2 && (
-                        <Pressable
-                          style={[s.blkBtn, s.blkBtnSplit]}
-                          onPress={() => {
-                            const sel = blockSelRef.current[blk.id];
-                            const splitNext = splitTextBlockAtOffset(blocks, blk.id, sel?.start);
-                            const newSecond = splitNext[idx + 1];
-                            commitBlocks(splitNext, false, 'discrete');
-                            if (newSecond) {
-                              activeBlockIdRef.current = newSecond.id;
-                              refocusBlockInput(newSecond.id);
-                            }
-                          }}
-                        >
-                          <Text style={s.blkBtnSplitText}>光标拆</Text>
+            onContentSizeChange={(_w, h) => {
+              contentHRef.current = h;
+              setContentH(h);
+              restoreScroll();
+            }}
+            onScrollBeginDrag={kbFocus.markManualScroll}
+            scrollEventThrottle={16}
+            onScroll={(e) => handleScroll(e.nativeEvent.contentOffset.y)}
+          >
+            {(() => {
+              const insertOptions = BLOCK_INSERT_OPTIONS.filter((o) => !isKnowledge || !o.articleOnly);
+              const renderInsertSlot = (slotIdx: number, edgeLabel?: string) => {
+                if (draggingBlockId !== null) return null;
+                const isOpen = insertSlotIndex === slotIdx;
+                if (isOpen) {
+                  return (
+                    <View key={`slot-open-${slotIdx}`} style={s.insertPanel}>
+                      <View style={s.insertPanelHead}>
+                        <Text style={s.insertPanelTitle}>
+                          {slotIdx === 0
+                            ? '在顶部插入新块'
+                            : slotIdx >= blocks.length
+                              ? '在末尾插入新块'
+                              : `在第 ${slotIdx} 块与第 ${slotIdx + 1} 块之间插入`}
+                        </Text>
+                        <Pressable style={s.insertCloseBtn} onPress={() => setInsertSlotIndex(null)}>
+                          <Text style={s.insertCloseText}>收起</Text>
                         </Pressable>
-                      )}
-                      {canSplitPara && (
-                        <Pressable
-                          style={[s.blkBtn, s.blkBtnSplit]}
-                          onPress={() => {
-                            const splitNext = splitTextBlockByParagraphs(blocks, blk.id);
-                            commitBlocks(splitNext, false, 'discrete');
-                            refocusBlockInput(splitNext[idx]?.id ?? blk.id);
-                          }}
-                        >
-                          <Text style={s.blkBtnSplitText}>拆段</Text>
-                        </Pressable>
-                      )}
-                      {blk.type === 'text' && prevIsText && (
-                        <Pressable
-                          style={s.blkBtn}
-                          onPress={() => {
-                            const merged = mergeTextBlockWithPrev(blocks, blk.id);
-                            commitBlocks(merged, false, 'discrete');
-                            const targetId = merged[Math.max(0, idx - 1)]?.id ?? null;
-                            if (targetId) {
-                              activeBlockIdRef.current = targetId;
-                              refocusBlockInput(targetId);
-                            }
-                          }}
-                        >
-                          <Text style={s.blkBtnText}>并上</Text>
-                        </Pressable>
-                      )}
-
-                      <Pressable
-                        style={[s.blkBtn, idx === 0 && s.blkBtnDisabled]}
-                        disabled={idx === 0}
-                        onPress={() => moveBlockToIndex(idx, idx - 1)}
-                      >
-                        <Text style={s.blkBtnText}>↑</Text>
-                      </Pressable>
-                      <Pressable
-                        style={[s.blkBtn, idx === blocks.length - 1 && s.blkBtnDisabled]}
-                        disabled={idx === blocks.length - 1}
-                        onPress={() => moveBlockToIndex(idx, idx + 1)}
-                      >
-                        <Text style={s.blkBtnText}>↓</Text>
-                      </Pressable>
-                      {(blocks.length > 1 || blk.type !== 'text') && (
-                        <Pressable style={[s.blkBtn, s.blkBtnDel]} onPress={() => deleteBlock(blk.id)}>
-                          <Text style={s.blkBtnDelText}>删</Text>
-                        </Pressable>
-                      )}
-                    </View>
-                  </View>
-
-                  {/* 块体内容 */}
-                  {blk.type === 'heading' ? (
-                    <View style={s.headingWrap}>
-                      <View style={s.headingLevelRow}>
-                        {HEADING_LEVELS.map((lv) => {
-                          const on = (blk.level ?? 2) === lv;
-                          return (
-                            <Pressable
-                              key={lv}
-                              style={[s.lvChip, on && s.lvChipActive]}
-                              onPress={() => updateBlock(blk.id, { level: lv })}
-                            >
-                              <Text style={[s.lvChipText, on && s.lvChipTextActive]}>H{lv}</Text>
-                            </Pressable>
-                          );
-                        })}
                       </View>
-                      <View style={s.headingInputRow}>
-                        {headingNumbers[blk.id] ? (
-                          <Text
-                            style={[
-                              s.headingNumPreview,
-                              { fontSize: HEADING_FONT_SIZES[blk.level ?? 2] },
-                            ]}
+                      <View style={s.insertChipWrap}>
+                        {insertOptions.map((opt) => (
+                          <Pressable
+                            key={opt.key}
+                            style={s.insertChip}
+                            onPress={() => handleSlotInsertPick(slotIdx, opt.key)}
                           >
-                            {headingNumbers[blk.id]}
-                          </Text>
-                        ) : null}
-                        <TextInput
-                          ref={(node) => { blockInputRefs.current[blk.id] = node; }}
-                          style={[
-                            s.headingInput,
-                            { fontSize: HEADING_FONT_SIZES[blk.level ?? 2] },
-                          ]}
-                          value={blk.content}
-                          onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
-                          onFocus={() => {
-                            manualDismissRef.current = false;
-                            activeBlockIdRef.current = blk.id;
-                            kbFocus.notifyInputFocus({
-                              node: blockInputRefs.current[blk.id] ?? null,
-                              text: blk.content,
-                            });
-                          }}
-                          onChangeText={(v) => updateBlock(blk.id, { content: v }, false, 'typing')}
-                          blurOnSubmit={false}
-                          onSubmitEditing={() => {
-                            insertBlockAfterFocus({ id: nextBlockId(), type: 'text', content: '' }, true);
-                          }}
-                          placeholder={`输入 H${blk.level ?? 2} 标题文字…`}
-                          placeholderTextColor={colors.textLight}
-                        />
+                            <Text style={s.insertChipText}>+ {opt.label}</Text>
+                          </Pressable>
+                        ))}
                       </View>
                     </View>
-                  ) : blk.type === 'math' ? (
-                    <MathBlockCard
-                      content={blk.content}
-                      registerInput={(node) => { blockInputRefs.current[blk.id] = node; }}
-                      onTapY={(y) => kbFocus.recordTapY(y)}
-                      onFocus={() => {
-                        manualDismissRef.current = false;
-                        activeBlockIdRef.current = blk.id;
-                      }}
-                      onFocusNode={(node, txt) => {
-                        kbFocus.notifyInputFocus({ node, text: txt, lineHeight: 20 });
-                      }}
-                      onSelectionMeta={(node, txt, st) => {
-                        kbFocus.notifySelectionChange({ node, text: txt, selectionStart: st, lineHeight: 20 });
-                      }}
-                      onChange={(v, kind = 'typing') => updateBlock(blk.id, { content: v }, false, kind)}
-                      onOpenSymbols={() => {
-                        activeBlockIdRef.current = blk.id;
-                        setSymbolsVisible(true);
-                      }}
-                    />
-                  ) : blk.type === 'hr' ? (
-                    <View style={s.hrLine} />
-                  ) : blk.type === 'image' ? (
-                    <View style={s.imgBlock}>
-                      {(() => {
-                        const uri = resolveImagePreviewUrl(blk.content, effectiveDir);
-                        return uri ? (
-                          <Image source={{ uri }} style={s.imgPreview} resizeMode="contain" />
-                        ) : null;
-                      })()}
-                      <Text style={s.imgPathText} numberOfLines={1}>
-                        路径：{blk.content}
-                      </Text>
-                      <TextInput
-                        ref={(node) => { blockInputRefs.current[blk.id] = node; }}
-                        style={s.inlineField}
-                        value={blk.title ?? ''}
-                        onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
-                        onFocus={() => {
-                          manualDismissRef.current = false;
-                          activeBlockIdRef.current = blk.id;
-                          kbFocus.notifyInputFocus({ node: blockInputRefs.current[blk.id] ?? null });
-                        }}
-                        onChangeText={(v) => updateBlock(blk.id, { title: v }, false, 'typing')}
-                        blurOnSubmit={false}
-                        placeholder="图片描述 (alt)"
-                        placeholderTextColor={colors.textLight}
-                      />
-                      <View style={s.widthRow}>
-                        {WIDTH_PRESETS.map((w) => {
-                          const active = (blk.width || '') === w;
-                          return (
-                            <Pressable
-                              key={w || 'auto'}
-                              style={[s.widthChip, active && s.widthChipActive]}
-                              onPress={() => updateBlock(blk.id, { width: w })}
-                            >
-                              <Text style={[s.widthChipText, active && s.widthChipTextActive]}>
-                                {w || '原图'}
-                              </Text>
-                            </Pressable>
-                          );
-                        })}
-                        <Pressable
-                          style={s.rePickBtn}
-                          onPress={() => {
-                            setAssetTargetBlockId(blk.id);
-                            setAssetPickerVisible(true);
-                          }}
-                        >
-                          <Text style={s.rePickText}>更换资产</Text>
-                        </Pressable>
-                      </View>
+                  );
+                }
+                return (
+                  <Pressable
+                    key={`slot-btn-${slotIdx}`}
+                    style={s.insertSlotRow}
+                    hitSlop={{ top: 4, bottom: 4, left: 8, right: 8 }}
+                    onPress={() => setInsertSlotIndex(slotIdx)}
+                    accessibilityLabel={edgeLabel || '在此处插入新块'}
+                  >
+                    <View style={s.insertSlotLine} />
+                    <View style={s.insertSlotPill}>
+                      <Text style={s.insertSlotPillText}>{edgeLabel || '+ 插入块'}</Text>
                     </View>
-                  ) : blk.type === 'details' ? (
-                    <View>
-                      <View style={s.detailsHead}>
-                        <TextInput
-                          style={[s.inlineField, { flex: 1, marginBottom: 0 }]}
-                          value={blk.title ?? ''}
-                          onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
-                          onChangeText={(v) => updateBlock(blk.id, { title: v }, false, 'typing')}
-                          blurOnSubmit={false}
-                          placeholder="折叠块标题"
-                          placeholderTextColor={colors.textLight}
-                        />
-                        <Pressable
-                          style={s.blkBtn}
-                          onPress={() =>
-                            setCollapsedDetails((prev) => ({ ...prev, [blk.id]: !prev[blk.id] }))
-                          }
-                        >
-                          <Text style={s.blkBtnText}>
-                            {collapsedDetails[blk.id] ? '展开' : '收起'}
-                          </Text>
-                        </Pressable>
-                      </View>
-                      {!collapsedDetails[blk.id] && (
-                        <TextInput
-                          ref={(node) => { blockInputRefs.current[blk.id] = node; }}
-                          style={s.blockInput}
-                          value={blk.content}
-                          onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
-                          onFocus={() => {
-                            manualDismissRef.current = false;
-                            activeBlockIdRef.current = blk.id;
-                            kbFocus.notifyInputFocus({
-                              node: blockInputRefs.current[blk.id] ?? null,
-                              text: blk.content,
-                              lineHeight: FONT.lineHeight,
-                            });
-                          }}
-                          onSelectionChange={(e) => {
-                            kbFocus.notifySelectionChange({
-                              node: blockInputRefs.current[blk.id] ?? null,
-                              text: blk.content,
-                              selectionStart: e.nativeEvent.selection.start,
-                              lineHeight: FONT.lineHeight,
-                            });
-                          }}
-                          onChangeText={(v) => updateBlock(blk.id, { content: v }, false, 'typing')}
-                          placeholder="填写折叠块内部内容…"
-                          placeholderTextColor={colors.textLight}
-                          multiline
-                          scrollEnabled={false}
-                          textAlignVertical="top"
-                        />
-                      )}
-                    </View>
-                  ) : blk.type === 'code' ? (
-                    <View>
-                      <TextInput
-                        style={s.inlineField}
-                        value={blk.title ?? ''}
-                        onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
-                        onChangeText={(v) => updateBlock(blk.id, { title: v }, false, 'typing')}
-                        blurOnSubmit={false}
-                        placeholder="语言（如 js / python / html）"
-                        placeholderTextColor={colors.textLight}
-                        autoCapitalize="none"
-                      />
-                      <TextInput
-                        ref={(node) => { blockInputRefs.current[blk.id] = node; }}
-                        style={[s.blockInput, s.monoInput]}
-                        value={blk.content}
-                        onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
-                        onFocus={() => {
-                          manualDismissRef.current = false;
-                          activeBlockIdRef.current = blk.id;
-                          kbFocus.notifyInputFocus({
-                            node: blockInputRefs.current[blk.id] ?? null,
-                            text: blk.content,
-                            lineHeight: FONT.lineHeight,
-                          });
-                        }}
-                        onSelectionChange={(e) => {
-                          kbFocus.notifySelectionChange({
-                            node: blockInputRefs.current[blk.id] ?? null,
-                            text: blk.content,
-                            selectionStart: e.nativeEvent.selection.start,
-                            lineHeight: FONT.lineHeight,
-                          });
-                        }}
-                        onChangeText={(v) => updateBlock(blk.id, { content: v }, false, 'typing')}
-                        placeholder="输入代码…"
-                        placeholderTextColor={colors.textLight}
-                        multiline
-                        scrollEnabled={false}
-                        textAlignVertical="top"
-                        autoCapitalize="none"
-                        autoCorrect={false}
-                      />
-                    </View>
-                  ) : (
-                    /* 正文块 / 蓝框 / 灰引 / 红警 / Callout：使用内联附着脚注组件 */
-                    <InlineFootnoteText
-                      content={blk.content}
-                      footnotes={footnotes}
-                      allowFootnotes={!isKnowledge}
-                      italic={blk.type === 'quote-box'}
-                      keepKeyboard={keepKeyboard}
-                      keyboardVisible={kbFocus.keyboardVisible}
-                      registerPrimaryInput={(node) => { blockInputRefs.current[blk.id] = node; }}
-                      onTapY={(y) => kbFocus.recordTapY(y)}
-                      placeholder={
-                        blk.type === 'text'
-                          ? isKnowledge
-                            ? '撰写词条正文段（支持行内公式 $...$）…'
-                            : '撰写正文段落（长段可点右上「光标拆 / 拆段」，工具栏点「插脚注」自动附着小块）…'
-                          : `填写${meta.label}内容…`
-                      }
-                      autoExpandFn={autoExpandFn?.blockId === blk.id ? autoExpandFn.num : null}
-                      onClearAutoExpand={() => setAutoExpandFn(null)}
-                      onFocus={() => {
-                        manualDismissRef.current = false;
-                        activeBlockIdRef.current = blk.id;
-                      }}
-                      onFocusNode={(node, txt, selSt) => {
-                        kbFocus.notifyInputFocus({
-                          node,
-                          text: txt,
-                          selectionStart: selSt,
-                          lineHeight: FONT.lineHeight,
-                        });
-                      }}
-                      onSelectionOffset={(st, en) => {
-                        activeBlockIdRef.current = blk.id;
-                        blockSelRef.current[blk.id] = { start: st, end: en };
-                      }}
-                      onSelectionMeta={(node, txt, st) => {
-                        kbFocus.notifySelectionChange({
-                          node,
-                          text: txt,
-                          selectionStart: st,
-                          lineHeight: FONT.lineHeight,
-                        });
-                      }}
-                      onChangeContent={(v) => updateBlock(blk.id, { content: v }, false, 'typing')}
-                      onUpdateFootnoteText={handleUpdateFootnoteText}
-                      onDeleteFootnote={handleDeleteFootnote}
-                      onMoveFootnoteCommit={(v) => updateBlock(blk.id, { content: v }, true, 'discrete')}
-                      onDragLockScroll={setFnDragLockScroll}
-                    />
-                  )}
-                </Animated.View>
-                {showDropAfter && <View style={s.dropIndicator} />}
-              </React.Fragment>
-            );
-          })}
+                    <View style={s.insertSlotLine} />
+                  </Pressable>
+                );
+              };
 
-          {/* 底部快捷添加区 */}
-          <View style={s.quickAddRow}>
-            <Pressable
-              style={s.addBlockBtn}
-              onPress={() => {
-                const nb: EditorBlock = { id: nextBlockId(), type: 'text', content: '' };
-                activeBlockIdRef.current = nb.id;
-                commitBlocks([...blocks, nb], false, 'discrete');
-                refocusBlockInput(nb.id, true);
-              }}
-            >
-              <Text style={s.addBlockText}>+ 正文段</Text>
-            </Pressable>
-            <Pressable
-              style={s.addBlockBtn}
-              onPress={() => {
-                const nb: EditorBlock = { id: nextBlockId(), type: 'heading', level: 2, content: '' };
-                activeBlockIdRef.current = nb.id;
-                commitBlocks([...blocks, nb], false, 'discrete');
-                refocusBlockInput(nb.id, true);
-              }}
-            >
-              <Text style={s.addBlockText}>+ 标题块</Text>
-            </Pressable>
-            <Pressable
-              style={s.addBlockBtn}
-              onPress={() => {
-                const nb: EditorBlock = { id: nextBlockId(), type: 'math', content: '' };
-                activeBlockIdRef.current = nb.id;
-                commitBlocks([...blocks, nb], false, 'discrete');
-                refocusBlockInput(nb.id, true);
-              }}
-            >
-              <Text style={s.addBlockText}>+ 公式块</Text>
-            </Pressable>
+              return (
+                <>
+                  {blocks.map((blk, idx) => {
+                    const meta = BLOCK_META[blk.type];
+                    const isDraggingThis = draggingBlockId === blk.id;
+                    const showDropBefore =
+                      draggingBlockId !== null &&
+                      dropTargetIndex === idx &&
+                      blocks.findIndex((b) => b.id === draggingBlockId) > idx;
+                    const showDropAfter =
+                      draggingBlockId !== null &&
+                      dropTargetIndex === idx &&
+                      blocks.findIndex((b) => b.id === draggingBlockId) < idx;
+
+                    const boxStyle =
+                      blk.type === 'blue-box'
+                        ? s.cardBlue
+                        : blk.type === 'quote-box'
+                          ? s.cardGrey
+                          : blk.type === 'red-box'
+                            ? s.cardRed
+                            : blk.type === 'callout'
+                              ? s.cardCallout
+                              : blk.type === 'heading'
+                                ? s.cardHeading
+                                : blk.type === 'math'
+                                  ? s.cardMath
+                                  : null;
+
+                    const prevIsText = idx > 0 && blocks[idx - 1].type === 'text';
+                    const canSplitPara =
+                      blk.type === 'text' &&
+                      (blk.content.includes('\n') || blk.content.trim().length >= 10);
+
+                    return (
+                      <React.Fragment key={blk.id}>
+                        {renderInsertSlot(idx, idx === 0 ? '+ 顶部插入块' : '+ 块间插入')}
+                        {showDropBefore && <View style={s.dropIndicator} />}
+                        <Animated.View
+                          onLayout={(e) => {
+                            const { y, height } = e.nativeEvent.layout;
+                            blockLayoutsRef.current[blk.id] = { y, height };
+                          }}
+                          style={[
+                            s.blockCard,
+                            boxStyle,
+                            isDraggingThis && s.blockCardDragging,
+                            isDraggingThis && { transform: [{ translateY: dragAnimY }] },
+                          ]}
+                        >
+                          {/* 块头部：真拖动手柄 + 类型标签 + 拆分/合并/微调/删除 */}
+                          <View style={s.blockHeader}>
+                            <View style={s.blockHeaderLeft}>
+                              <BlockDragHandle
+                                active={isDraggingThis}
+                                onStart={(py) => startBlockDrag(blk.id, idx, py)}
+                                onMove={(dy, py) => moveBlockDrag(blk.id, idx, dy, py)}
+                                onEnd={(dy) => endBlockDrag(blk.id, idx, dy)}
+                                colors={colors}
+                              />
+                              <Text style={s.blockBadge}>
+                                {blk.type === 'heading'
+                                  ? `H${blk.level ?? 2}${headingNumbers[blk.id] ? ` · ${headingNumbers[blk.id]}` : ''}`
+                                  : blk.type === 'callout'
+                                    ? '※ 提示条'
+                                    : meta.badge}
+                              </Text>
+                            </View>
+
+                            <View style={s.blockActions}>
+                              {/* 正文块拆分与合并操作 */}
+                              {blk.type === 'text' && blk.content.trim().length >= 2 && (
+                                <Pressable
+                                  style={[s.blkBtn, s.blkBtnSplit]}
+                                  onPress={() => {
+                                    const sel = blockSelRef.current[blk.id];
+                                    const splitNext = splitTextBlockAtOffset(blocks, blk.id, sel?.start);
+                                    const newSecond = splitNext[idx + 1];
+                                    commitBlocks(splitNext, false, 'discrete');
+                                    if (newSecond) {
+                                      activeBlockIdRef.current = newSecond.id;
+                                      refocusBlockInput(newSecond.id);
+                                    }
+                                  }}
+                                >
+                                  <Text style={s.blkBtnSplitText}>光标拆</Text>
+                                </Pressable>
+                              )}
+                              {canSplitPara && (
+                                <Pressable
+                                  style={[s.blkBtn, s.blkBtnSplit]}
+                                  onPress={() => {
+                                    const splitNext = splitTextBlockByParagraphs(blocks, blk.id);
+                                    commitBlocks(splitNext, false, 'discrete');
+                                    refocusBlockInput(splitNext[idx]?.id ?? blk.id);
+                                  }}
+                                >
+                                  <Text style={s.blkBtnSplitText}>拆段</Text>
+                                </Pressable>
+                              )}
+                              {blk.type === 'text' && prevIsText && (
+                                <Pressable
+                                  style={s.blkBtn}
+                                  onPress={() => {
+                                    const merged = mergeTextBlockWithPrev(blocks, blk.id);
+                                    commitBlocks(merged, false, 'discrete');
+                                    const targetId = merged[Math.max(0, idx - 1)]?.id ?? null;
+                                    if (targetId) {
+                                      activeBlockIdRef.current = targetId;
+                                      refocusBlockInput(targetId);
+                                    }
+                                  }}
+                                >
+                                  <Text style={s.blkBtnText}>并上</Text>
+                                </Pressable>
+                              )}
+
+                              <Pressable
+                                style={[s.blkBtn, idx === 0 && s.blkBtnDisabled]}
+                                disabled={idx === 0}
+                                onPress={() => moveBlockToIndex(idx, idx - 1)}
+                              >
+                                <Text style={s.blkBtnText}>↑</Text>
+                              </Pressable>
+                              <Pressable
+                                style={[s.blkBtn, idx === blocks.length - 1 && s.blkBtnDisabled]}
+                                disabled={idx === blocks.length - 1}
+                                onPress={() => moveBlockToIndex(idx, idx + 1)}
+                              >
+                                <Text style={s.blkBtnText}>↓</Text>
+                              </Pressable>
+                              {(blocks.length > 1 || blk.type !== 'text') && (
+                                <Pressable style={[s.blkBtn, s.blkBtnDel]} onPress={() => deleteBlock(blk.id)}>
+                                  <Text style={s.blkBtnDelText}>删</Text>
+                                </Pressable>
+                              )}
+                            </View>
+                          </View>
+
+                          {/* 块体内容 */}
+                          {blk.type === 'heading' ? (
+                            <View style={s.headingWrap}>
+                              <View style={s.headingLevelRow}>
+                                {HEADING_LEVELS.map((lv) => {
+                                  const on = (blk.level ?? 2) === lv;
+                                  return (
+                                    <Pressable
+                                      key={lv}
+                                      style={[s.lvChip, on && s.lvChipActive]}
+                                      onPress={() => updateBlock(blk.id, { level: lv })}
+                                    >
+                                      <Text style={[s.lvChipText, on && s.lvChipTextActive]}>H{lv}</Text>
+                                    </Pressable>
+                                  );
+                                })}
+                              </View>
+                              <View style={s.headingInputRow}>
+                                {headingNumbers[blk.id] ? (
+                                  <Text
+                                    style={[
+                                      s.headingNumPreview,
+                                      { fontSize: HEADING_FONT_SIZES[blk.level ?? 2] },
+                                    ]}
+                                  >
+                                    {headingNumbers[blk.id]}
+                                  </Text>
+                                ) : null}
+                                <TextInput
+                                  ref={(node) => { blockInputRefs.current[blk.id] = node; }}
+                                  style={[
+                                    s.headingInput,
+                                    { fontSize: HEADING_FONT_SIZES[blk.level ?? 2] },
+                                  ]}
+                                  value={blk.content}
+                                  onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
+                                  onFocus={() => {
+                                    manualDismissRef.current = false;
+                                    activeBlockIdRef.current = blk.id;
+                                    kbFocus.notifyInputFocus({
+                                      node: blockInputRefs.current[blk.id] ?? null,
+                                      text: blk.content,
+                                    });
+                                  }}
+                                  onChangeText={(v) => updateBlock(blk.id, { content: v }, false, 'typing')}
+                                  blurOnSubmit={false}
+                                  onSubmitEditing={() => {
+                                    insertBlockAfterFocus({ id: nextBlockId(), type: 'text', content: '' }, true);
+                                  }}
+                                  placeholder={`输入 H${blk.level ?? 2} 标题文字…`}
+                                  placeholderTextColor={colors.textLight}
+                                />
+                              </View>
+                            </View>
+                          ) : blk.type === 'math' ? (
+                            <MathBlockCard
+                              content={blk.content}
+                              registerInput={(node) => { blockInputRefs.current[blk.id] = node; }}
+                              onTapY={(y) => kbFocus.recordTapY(y)}
+                              onFocus={() => {
+                                manualDismissRef.current = false;
+                                activeBlockIdRef.current = blk.id;
+                              }}
+                              onFocusNode={(node, txt) => {
+                                kbFocus.notifyInputFocus({ node, text: txt, lineHeight: 20 });
+                              }}
+                              onSelectionMeta={(node, txt, st) => {
+                                kbFocus.notifySelectionChange({ node, text: txt, selectionStart: st, lineHeight: 20 });
+                              }}
+                              onChange={(v, kind = 'typing') => updateBlock(blk.id, { content: v }, false, kind)}
+                              onOpenSymbols={() => {
+                                activeBlockIdRef.current = blk.id;
+                                setSymbolsVisible(true);
+                              }}
+                            />
+                          ) : blk.type === 'hr' ? (
+                            <View style={s.hrLine} />
+                          ) : blk.type === 'image' ? (
+                            <View style={s.imgBlock}>
+                              {(() => {
+                                const uri = resolveImagePreviewUrl(blk.content, effectiveDir);
+                                return uri ? (
+                                  <Image source={{ uri }} style={s.imgPreview} resizeMode="contain" />
+                                ) : null;
+                              })()}
+                              <Text style={s.imgPathText} numberOfLines={1}>
+                                路径：{blk.content}
+                              </Text>
+                              <TextInput
+                                ref={(node) => { blockInputRefs.current[blk.id] = node; }}
+                                style={s.inlineField}
+                                value={blk.title ?? ''}
+                                onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
+                                onFocus={() => {
+                                  manualDismissRef.current = false;
+                                  activeBlockIdRef.current = blk.id;
+                                  kbFocus.notifyInputFocus({ node: blockInputRefs.current[blk.id] ?? null });
+                                }}
+                                onChangeText={(v) => updateBlock(blk.id, { title: v }, false, 'typing')}
+                                blurOnSubmit={false}
+                                placeholder="图片描述 (alt)"
+                                placeholderTextColor={colors.textLight}
+                              />
+                              <View style={s.widthRow}>
+                                {WIDTH_PRESETS.map((w) => {
+                                  const active = (blk.width || '') === w;
+                                  return (
+                                    <Pressable
+                                      key={w || 'auto'}
+                                      style={[s.widthChip, active && s.widthChipActive]}
+                                      onPress={() => updateBlock(blk.id, { width: w })}
+                                    >
+                                      <Text style={[s.widthChipText, active && s.widthChipTextActive]}>
+                                        {w || '原图'}
+                                      </Text>
+                                    </Pressable>
+                                  );
+                                })}
+                                <Pressable
+                                  style={s.rePickBtn}
+                                  onPress={() => {
+                                    assetInsertIndexRef.current = null;
+                                    setAssetTargetBlockId(blk.id);
+                                    setAssetPickerVisible(true);
+                                  }}
+                                >
+                                  <Text style={s.rePickText}>更换资产</Text>
+                                </Pressable>
+                              </View>
+                            </View>
+                          ) : blk.type === 'details' ? (
+                            <View>
+                              <View style={s.detailsHead}>
+                                <TextInput
+                                  style={[s.inlineField, { flex: 1, marginBottom: 0 }]}
+                                  value={blk.title ?? ''}
+                                  onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
+                                  onChangeText={(v) => updateBlock(blk.id, { title: v }, false, 'typing')}
+                                  blurOnSubmit={false}
+                                  placeholder="折叠块标题"
+                                  placeholderTextColor={colors.textLight}
+                                />
+                                <Pressable
+                                  style={s.blkBtn}
+                                  onPress={() =>
+                                    setCollapsedDetails((prev) => ({ ...prev, [blk.id]: !prev[blk.id] }))
+                                  }
+                                >
+                                  <Text style={s.blkBtnText}>
+                                    {collapsedDetails[blk.id] ? '展开' : '收起'}
+                                  </Text>
+                                </Pressable>
+                              </View>
+                              {!collapsedDetails[blk.id] && (
+                                <TextInput
+                                  ref={(node) => { blockInputRefs.current[blk.id] = node; }}
+                                  style={s.blockInput}
+                                  value={blk.content}
+                                  onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
+                                  onFocus={() => {
+                                    manualDismissRef.current = false;
+                                    activeBlockIdRef.current = blk.id;
+                                    kbFocus.notifyInputFocus({
+                                      node: blockInputRefs.current[blk.id] ?? null,
+                                      text: blk.content,
+                                      lineHeight: FONT.lineHeight,
+                                    });
+                                  }}
+                                  onSelectionChange={(e) => {
+                                    kbFocus.notifySelectionChange({
+                                      node: blockInputRefs.current[blk.id] ?? null,
+                                      text: blk.content,
+                                      selectionStart: e.nativeEvent.selection.start,
+                                      lineHeight: FONT.lineHeight,
+                                    });
+                                  }}
+                                  onChangeText={(v) => updateBlock(blk.id, { content: v }, false, 'typing')}
+                                  placeholder="填写折叠块内部内容…"
+                                  placeholderTextColor={colors.textLight}
+                                  multiline
+                                  scrollEnabled={false}
+                                  textAlignVertical="top"
+                                />
+                              )}
+                            </View>
+                          ) : blk.type === 'code' ? (
+                            <View>
+                              <TextInput
+                                style={s.inlineField}
+                                value={blk.title ?? ''}
+                                onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
+                                onChangeText={(v) => updateBlock(blk.id, { title: v }, false, 'typing')}
+                                blurOnSubmit={false}
+                                placeholder="语言（如 js / python / html）"
+                                placeholderTextColor={colors.textLight}
+                                autoCapitalize="none"
+                              />
+                              <TextInput
+                                ref={(node) => { blockInputRefs.current[blk.id] = node; }}
+                                style={[s.blockInput, s.monoInput]}
+                                value={blk.content}
+                                onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
+                                onFocus={() => {
+                                  manualDismissRef.current = false;
+                                  activeBlockIdRef.current = blk.id;
+                                  kbFocus.notifyInputFocus({
+                                    node: blockInputRefs.current[blk.id] ?? null,
+                                    text: blk.content,
+                                    lineHeight: FONT.lineHeight,
+                                  });
+                                }}
+                                onSelectionChange={(e) => {
+                                  kbFocus.notifySelectionChange({
+                                    node: blockInputRefs.current[blk.id] ?? null,
+                                    text: blk.content,
+                                    selectionStart: e.nativeEvent.selection.start,
+                                    lineHeight: FONT.lineHeight,
+                                  });
+                                }}
+                                onChangeText={(v) => updateBlock(blk.id, { content: v }, false, 'typing')}
+                                placeholder="输入代码…"
+                                placeholderTextColor={colors.textLight}
+                                multiline
+                                scrollEnabled={false}
+                                textAlignVertical="top"
+                                autoCapitalize="none"
+                                autoCorrect={false}
+                              />
+                            </View>
+                          ) : (
+                            /* 正文块 / 蓝框 / 灰引 / 红警 / Callout：使用内联附着脚注组件 */
+                            <InlineFootnoteText
+                              content={blk.content}
+                              footnotes={footnotes}
+                              allowFootnotes={!isKnowledge}
+                              italic={blk.type === 'quote-box'}
+                              keepKeyboard={keepKeyboard}
+                              keyboardVisible={kbFocus.keyboardVisible}
+                              registerPrimaryInput={(node) => { blockInputRefs.current[blk.id] = node; }}
+                              onTapY={(y) => kbFocus.recordTapY(y)}
+                              placeholder={
+                                blk.type === 'text'
+                                  ? isKnowledge
+                                    ? '撰写词条正文段（支持行内公式 $...$）…'
+                                    : '撰写正文段落（长段可点右上「光标拆 / 拆段」，工具栏点「插脚注」自动附着小块）…'
+                                  : `填写${meta.label}内容…`
+                              }
+                              autoExpandFn={autoExpandFn?.blockId === blk.id ? autoExpandFn.num : null}
+                              onClearAutoExpand={() => setAutoExpandFn(null)}
+                              onFocus={() => {
+                                manualDismissRef.current = false;
+                                activeBlockIdRef.current = blk.id;
+                              }}
+                              onFocusNode={(node, txt, selSt) => {
+                                kbFocus.notifyInputFocus({
+                                  node,
+                                  text: txt,
+                                  selectionStart: selSt,
+                                  lineHeight: FONT.lineHeight,
+                                });
+                              }}
+                              onSelectionOffset={(st, en) => {
+                                activeBlockIdRef.current = blk.id;
+                                blockSelRef.current[blk.id] = { start: st, end: en };
+                              }}
+                              onSelectionMeta={(node, txt, st) => {
+                                kbFocus.notifySelectionChange({
+                                  node,
+                                  text: txt,
+                                  selectionStart: st,
+                                  lineHeight: FONT.lineHeight,
+                                });
+                              }}
+                              onChangeContent={(v) => updateBlock(blk.id, { content: v }, false, 'typing')}
+                              onUpdateFootnoteText={handleUpdateFootnoteText}
+                              onDeleteFootnote={handleDeleteFootnote}
+                              onMoveFootnoteCommit={(v) => updateBlock(blk.id, { content: v }, true, 'discrete')}
+                              onDragLockScroll={setFnDragLockScroll}
+                            />
+                          )}
+                        </Animated.View>
+                        {showDropAfter && <View style={s.dropIndicator} />}
+                      </React.Fragment>
+                    );
+                  })}
+
+                  {insertSlotIndex === blocks.length && renderInsertSlot(blocks.length)}
+                </>
+              );
+            })()}
+
+            {/* 底部快捷添加区 */}
+            <View style={s.quickAddRow}>
+              <Pressable
+                style={s.addBlockBtn}
+                onPress={() => insertBlockAtIndex(blocks.length, createEmptyBlock('text'), true)}
+              >
+                <Text style={s.addBlockText}>+ 正文段</Text>
+              </Pressable>
+              <Pressable
+                style={s.addBlockBtn}
+                onPress={() => insertBlockAtIndex(blocks.length, createEmptyBlock('heading', 2), true)}
+              >
+                <Text style={s.addBlockText}>+ 标题块</Text>
+              </Pressable>
+              <Pressable
+                style={s.addBlockBtn}
+                onPress={() => insertBlockAtIndex(blocks.length, createEmptyBlock('math'), true)}
+              >
+                <Text style={s.addBlockText}>+ 公式块</Text>
+              </Pressable>
+              <Pressable
+                style={[s.addBlockBtn, insertSlotIndex === blocks.length && s.addBlockBtnActive]}
+                onPress={() =>
+                  setInsertSlotIndex((cur) => (cur === blocks.length ? null : blocks.length))
+                }
+              >
+                <Text
+                  style={[s.addBlockText, insertSlotIndex === blocks.length && s.addBlockTextActive]}
+                >
+                  + 更多
+                </Text>
+              </Pressable>
+            </View>
+          </ScrollView>
+        )}
+
+        {/* 拖动块靠近屏幕上下方时的边缘加速滚动提示条 */}
+        {draggingBlockId !== null && autoScrollDir === -1 && (
+          <View pointerEvents="none" style={[s.edgeAutoBar, s.edgeAutoTop]}>
+            <Text style={s.edgeAutoText}>▲ 靠近顶部 · 加速上移中</Text>
           </View>
-        </ScrollView>
-      )}
+        )}
+        {draggingBlockId !== null && autoScrollDir === 1 && (
+          <View pointerEvents="none" style={[s.edgeAutoBar, s.edgeAutoBottom]}>
+            <Text style={s.edgeAutoText}>▼ 靠近底部 · 加速下移中</Text>
+          </View>
+        )}
+
+        {/* 软件内右侧快速滑动滑块（长篇内容一键速滑） */}
+        <FastScrollSlider
+          scrollRef={scrollRef}
+          viewportHeight={viewportH}
+          contentHeight={contentH}
+          scrollY={scrollYState}
+          disabled={draggingBlockId !== null || fnDragLockScroll}
+          onScrollTo={(y) => {
+            kbFocus.markManualScroll();
+            handleScroll(y);
+          }}
+          onDragStateChange={(d) => {
+            if (d) kbFocus.markManualScroll();
+            setSliderDragging(d);
+          }}
+          formatLabel={
+            mode === 'blocks' && blocks.length > 1
+              ? (ratio, targetY) => {
+                  const pct = Math.round(ratio * 100);
+                  let curIdx = 0;
+                  for (let i = 0; i < blocks.length; i++) {
+                    const lay = blockLayoutsRef.current[blocks[i].id];
+                    if (lay && lay.y <= targetY + 40) curIdx = i;
+                  }
+                  return `第 ${curIdx + 1}/${blocks.length} 块 · ${pct}%`;
+                }
+              : undefined
+          }
+        />
+      </View>
 
       {/* 底部状态栏：键盘常驻开关 + 手动收起按钮 + 作者实写字数统计 */}
       <View style={s.statusBar}>
@@ -1601,6 +1958,7 @@ export function MarkdownEditor({
         currentDir={effectiveDir}
         initialScope="image"
         onClose={() => {
+          assetInsertIndexRef.current = null;
           setAssetPickerVisible(false);
           setAssetTargetBlockId(null);
         }}
@@ -1757,10 +2115,12 @@ const createStyles = (COLORS: Palette) =>
     toolBtnSymbols: { borderColor: COLORS.border, backgroundColor: COLORS.bg },
     toolText: { fontSize: 13, color: COLORS.text, fontWeight: '500' },
     toolTextAccent: { color: COLORS.accent, fontWeight: '600' },
+    scrollWrap: { flex: 1, position: 'relative' },
     scrollArea: { flex: 1, backgroundColor: COLORS.bg },
     rawScrollContent: { flexGrow: 1 },
     editor: {
       padding: SPACING.md,
+      paddingRight: SPACING.md + 10,
       paddingBottom: SPACING.xl,
       fontSize: FONT.size,
       fontFamily: FONT.mono,
@@ -1770,9 +2130,102 @@ const createStyles = (COLORS: Palette) =>
       textAlignVertical: 'top',
     },
     blocksContainer: {
-      padding: SPACING.sm,
+      paddingLeft: SPACING.sm,
+      paddingRight: SPACING.sm + 14,
+      paddingTop: SPACING.xs,
       paddingBottom: SPACING.xl,
-      gap: SPACING.sm,
+      gap: 2,
+    },
+    insertSlotRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingVertical: 3,
+      gap: 6,
+    },
+    insertSlotLine: {
+      flex: 1,
+      height: 1,
+      backgroundColor: COLORS.border,
+      opacity: 0.65,
+    },
+    insertSlotPill: {
+      borderWidth: 1,
+      borderStyle: 'dashed',
+      borderColor: COLORS.borderDark,
+      backgroundColor: COLORS.bgSubtle,
+      paddingHorizontal: 8,
+      paddingVertical: 1,
+    },
+    insertSlotPillText: {
+      fontSize: 10.5,
+      color: COLORS.textLight,
+      fontWeight: '600',
+    },
+    insertPanel: {
+      borderWidth: 1,
+      borderColor: COLORS.accent,
+      backgroundColor: COLORS.infoBg,
+      padding: SPACING.xs + 2,
+      marginVertical: 4,
+    },
+    insertPanelHead: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      marginBottom: 6,
+    },
+    insertPanelTitle: {
+      fontSize: 11.5,
+      fontWeight: '700',
+      color: COLORS.accent,
+    },
+    insertCloseBtn: {
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      backgroundColor: COLORS.bg,
+      paddingHorizontal: 7,
+      paddingVertical: 2,
+    },
+    insertCloseText: {
+      fontSize: 11,
+      color: COLORS.textSecondary,
+      fontWeight: '600',
+    },
+    insertChipWrap: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 6,
+    },
+    insertChip: {
+      borderWidth: 1,
+      borderColor: COLORS.accent,
+      backgroundColor: COLORS.bg,
+      paddingHorizontal: 9,
+      paddingVertical: 5,
+    },
+    insertChipText: {
+      fontSize: 12,
+      color: COLORS.accent,
+      fontWeight: '600',
+    },
+    edgeAutoBar: {
+      position: 'absolute',
+      left: 0,
+      right: 0,
+      paddingVertical: 4,
+      backgroundColor: COLORS.accent,
+      alignItems: 'center',
+      justifyContent: 'center',
+      opacity: 0.92,
+      zIndex: 120,
+    },
+    edgeAutoTop: { top: 0 },
+    edgeAutoBottom: { bottom: 0 },
+    edgeAutoText: {
+      fontSize: 11.5,
+      fontWeight: '700',
+      color: '#fff',
+      letterSpacing: 0.4,
     },
     blockCard: {
       borderWidth: 1,
@@ -1964,6 +2417,7 @@ const createStyles = (COLORS: Palette) =>
     quickAddRow: {
       flexDirection: 'row',
       gap: SPACING.xs,
+      marginTop: SPACING.xs,
     },
     addBlockBtn: {
       flex: 1,
@@ -1974,7 +2428,13 @@ const createStyles = (COLORS: Palette) =>
       alignItems: 'center',
       backgroundColor: COLORS.bgSubtle,
     },
+    addBlockBtnActive: {
+      borderColor: COLORS.accent,
+      borderStyle: 'solid',
+      backgroundColor: COLORS.infoBg,
+    },
     addBlockText: { fontSize: 12.5, color: COLORS.textSecondary, fontWeight: '600' },
+    addBlockTextActive: { color: COLORS.accent },
     statusBar: {
       flexDirection: 'row',
       alignItems: 'center',

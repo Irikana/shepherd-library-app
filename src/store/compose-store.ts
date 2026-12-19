@@ -49,12 +49,47 @@ function newDraftId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+/** 预上线文章专用确定性草稿 id（同一篇预上线文章仅对应至多一份本地改动草稿，防止重复点击产生冗余） */
+export function prelaunchDraftId(sourcePath: string): string {
+  return `prelaunch:${sourcePath}`;
+}
+
+/** 表单实质内容指纹（忽略 publishDate / lastModified 等自动刷新时间戳，用于判断预上线打开后是否真正改动） */
+export function formContentFingerprint(form: ArticleFormData): string {
+  return JSON.stringify({
+    entryType: form.entryType ?? 'article',
+    title: form.title ?? '',
+    titleEn: form.titleEn ?? '',
+    articleId: form.articleId ?? '',
+    author: form.author ?? '',
+    createDate: form.createDate ?? '',
+    articleType: form.articleType ?? '',
+    tags: form.tags ?? [],
+    recordingDuration: form.recordingDuration ?? '',
+    bodyMarkdown: form.bodyMarkdown ?? '',
+    footerNote: form.footerNote ?? '',
+    footnotes: form.footnotes ?? [],
+    includeMathJax: Boolean(form.includeMathJax),
+    category: form.category ?? '',
+    aliases: form.aliases ?? '',
+    knowledgeCategory: form.knowledgeCategory ?? '',
+    relatedEntries: form.relatedEntries ?? '',
+    isNews: Boolean(form.isNews),
+    hidden: Boolean(form.hidden),
+    prelaunch: Boolean(form.prelaunch),
+  });
+}
+
 interface ComposeState {
   form: ArticleFormData;
   /** 当前草稿 id（用于自动保存/恢复），null 表示无草稿上下文 */
   draftId: string | null;
   /** 全球编辑来源：若本次从「预上线区」继续撰写，记录原路径（如 library/prelaunch/foo.html） */
   prelaunchSourcePath: string | null;
+  /** 预上线打开时的内容基线指纹（非 null 表示仅当表单相对原稿真实修改后才写入草稿箱，避免点开即产生冗余草稿） */
+  draftBaseline: string | null;
+  /** 本次会话是否已向草稿箱写入过草稿（用于全部撤回至基线时清理本次草稿） */
+  sessionDraftSaved: boolean;
   /** 各标签页的锁定状态（true = 只读防误触），默认均未锁定 */
   locked: { meta: boolean; body: boolean };
   /** 各标签页的滚动位置（contentOffsetY），切换时保留浏览进度 */
@@ -95,6 +130,8 @@ interface ComposeState {
   setPoster: (uri: string | null, base64: string | null) => void;
   /** 设置全局上传/发布进行中标记 */
   setPublishBusy: (b: boolean) => void;
+  /** 标记本次会话是否已落盘草稿 */
+  setSessionDraftSaved: (saved: boolean) => void;
   reset: () => void;
   setUploadStatus: (s: ComposeState['uploadStatus'], error?: string, path?: string) => void;
 }
@@ -102,6 +139,8 @@ interface ComposeState {
 /** 会话级瞬态清空（表单之外的所有状态回到初始值） */
 const transientState = {
   prelaunchSourcePath: null as string | null,
+  draftBaseline: null as string | null,
+  sessionDraftSaved: false,
   locked: { meta: false, body: false },
   scrollPositions: { meta: 0, body: 0 },
   generatedHtml: null,
@@ -147,7 +186,7 @@ export const useComposeStore = create<ComposeState>((set) => ({
   startNewKnowledge: () =>
     set({ form: blankForm('knowledge'), draftId: newDraftId(), ...transientState }),
 
-    loadDraft: (id, form) =>
+  loadDraft: (id, form) =>
     set({
       draftId: id,
       // 清理历史遗留的「无」标签（0.0.12 起「无」不再是标签）；entryType 由调用方规范化后带入
@@ -157,20 +196,27 @@ export const useComposeStore = create<ComposeState>((set) => ({
         tags: (form.tags ?? []).filter((t) => t !== '无'),
       },
       ...transientState,
+      // 若恢复的是预上线文章的本地修改草稿，同步恢复来源路径以便保存回原预上线文件
+      prelaunchSourcePath: id.startsWith('prelaunch:') ? id.slice('prelaunch:'.length) : null,
+      sessionDraftSaved: true,
     }),
 
-  loadPrelaunch: (form, sourcePath) =>
+  loadPrelaunch: (form, sourcePath) => {
+    const normalized: ArticleFormData = {
+      ...defaultForm,
+      ...form,
+      prelaunch: true,
+      tags: (form.tags ?? []).filter((t) => t !== '无'),
+    };
     set({
-      draftId: newDraftId(),
-      form: {
-        ...defaultForm,
-        ...form,
-        prelaunch: true,
-        tags: (form.tags ?? []).filter((t) => t !== '无'),
-      },
+      draftId: prelaunchDraftId(sourcePath),
+      form: normalized,
       ...transientState,
       prelaunchSourcePath: sourcePath,
-    }),
+      draftBaseline: formContentFingerprint(normalized),
+      sessionDraftSaved: false,
+    });
+  },
 
   endSession: () => set({ draftId: null, ...transientState }),
 
@@ -189,6 +235,8 @@ export const useComposeStore = create<ComposeState>((set) => ({
   setPoster: (uri, base64) => set({ posterUri: uri, posterBase64: base64 }),
 
   setPublishBusy: (b) => set({ publishBusy: b }),
+
+  setSessionDraftSaved: (saved) => set({ sessionDraftSaved: saved }),
 
   reset: () =>
     set({

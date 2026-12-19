@@ -8,6 +8,7 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
+  Image,
   Modal,
   Pressable,
   ScrollView,
@@ -17,12 +18,14 @@ import {
   View,
 } from 'react-native';
 import { useRouter } from 'expo-router';
+import * as ImagePicker from 'expo-image-picker';
 import { usePrelaunchStore, type PrelaunchHistoryRecord, type PrelaunchRemoteItem } from '../src/store/prelaunch-store';
 import { useComposeStore } from '../src/store/compose-store';
 import { useConfigStore } from '../src/store/config-store';
 import { useEditorStore } from '../src/store/editor-store';
 import { getFile } from '../src/lib/github-client';
 import type { ArticleCategory } from '../src/lib/article-sync';
+import type { NewsKind } from '../src/types';
 import { buildPreviewHtml, getSiteCss, PREVIEW_BASE_URL } from '../src/lib/site-style';
 import { HtmlPreview } from '../src/components/HtmlPreview';
 import {
@@ -59,10 +62,13 @@ export default function PrelaunchScreen() {
   const [previewTitle, setPreviewTitle] = useState('');
   const [siteCss, setSiteCss] = useState<string | null>(null);
 
-  // 确认正式上线弹窗（选择目标分类与新闻同步开关）
+  // 确认正式上线弹窗（选择目标分类、新闻同步开关与文字/海报新闻形态）
   const [publishItem, setPublishItem] = useState<PrelaunchRemoteItem | null>(null);
   const [targetCatKey, setTargetCatKey] = useState<string>('normal');
   const [publishAsNews, setPublishAsNews] = useState(false);
+  const [promoteNewsKind, setPromoteNewsKind] = useState<NewsKind>('text');
+  const [promotePosterUri, setPromotePosterUri] = useState<string | null>(null);
+  const [promotePosterBase64, setPromotePosterBase64] = useState<string | null>(null);
 
   // 执行日志弹窗
   const [logs, setLogs] = useState<string[]>([]);
@@ -140,6 +146,9 @@ export default function PrelaunchScreen() {
   /** 打开「确认正式上线」分类选择弹窗（默认回填原定分类与新闻意图） */
   const openPromoteModal = async (item: PrelaunchRemoteItem) => {
     setBusyMsg(`正在读取「${item.title}」设置…`);
+    setPromoteNewsKind('text');
+    setPromotePosterUri(null);
+    setPromotePosterBase64(null);
     try {
       const { form } = await loadPrelaunchForCompose(item.path);
       setBusyMsg(null);
@@ -155,11 +164,45 @@ export default function PrelaunchScreen() {
     }
   };
 
+  /** 转正为海报新闻时选择原图海报（不压缩） */
+  const pickPromotePoster = async () => {
+    try {
+      const res = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        quality: 1,
+        base64: true,
+      });
+      if (res.canceled || !res.assets?.length) return;
+      const asset = res.assets[0];
+      if (!asset.base64) {
+        Alert.alert('选图失败', '未能读取所选图片的数据，请换一张图片重试。');
+        return;
+      }
+      setPromotePosterUri(asset.uri);
+      setPromotePosterBase64(asset.base64);
+    } catch (err) {
+      Alert.alert('选图失败', `无法读取所选图片，请重试。\n\n${(err as Error).message}`);
+    }
+  };
+
+  const closePromoteModal = () => {
+    setPublishItem(null);
+    setPromoteNewsKind('text');
+    setPromotePosterUri(null);
+    setPromotePosterBase64(null);
+  };
+
   const confirmPromote = async () => {
     if (!publishItem) return;
+    if (publishAsNews && promoteNewsKind === 'poster' && !promotePosterBase64) {
+      Alert.alert('请选择海报图片', '选择「海报新闻」时请先选取一张海报图片，或切换回「文字新闻」。');
+      return;
+    }
     const item = publishItem;
     const targetCat: ArticleCategory = categories.find((c) => c.key === targetCatKey) ?? categories[0];
-    setPublishItem(null);
+    const finalNewsKind: NewsKind = publishAsNews ? promoteNewsKind : 'text';
+    const finalPosterBase64 = publishAsNews && promoteNewsKind === 'poster' ? promotePosterBase64 : null;
+    closePromoteModal();
     setBusyMsg(`正在正式上线「${item.title}」…`);
     try {
       const res = await promotePrelaunchToPublish({
@@ -167,6 +210,8 @@ export default function PrelaunchScreen() {
         targetCategory: targetCat,
         tagColors,
         publishAsNews,
+        newsKind: finalNewsKind,
+        posterBase64: finalPosterBase64,
       });
       setBusyMsg(null);
       setLogTitle('正式上线完成');
@@ -361,39 +406,84 @@ export default function PrelaunchScreen() {
       </Modal>
 
       {/* 确认正式上线设置弹窗 */}
-      <Modal visible={publishItem !== null} transparent animationType="fade" onRequestClose={() => setPublishItem(null)}>
+      <Modal visible={publishItem !== null} transparent animationType="fade" onRequestClose={closePromoteModal}>
         <View style={s.overlay}>
           <View style={s.dialog}>
             <Text style={s.dialogTitle}>确认正式上线</Text>
             <Text style={s.dialogSub}>{publishItem?.title}</Text>
-            <Text style={s.label}>选择正式归入的文章分类：</Text>
-            <View style={s.chipWrap}>
-              {categories.map((cat) => {
-                const active = cat.key === targetCatKey;
-                return (
-                  <Pressable
-                    key={cat.key}
-                    style={[s.chip, active && s.chipActive]}
-                    onPress={() => setTargetCatKey(cat.key)}
-                  >
-                    <Text style={[s.chipText, active && s.chipTextActive]}>{cat.anchor}</Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-            <View style={s.switchRow}>
-              <Text style={s.switchLabel}>同时在新闻板块展示（文字新闻）</Text>
-              <Switch
-                value={publishAsNews}
-                onValueChange={setPublishAsNews}
-                trackColor={{ false: colors.border, true: colors.accent }}
-              />
-            </View>
-            <Text style={s.dialogHint}>
-              确认后将从 library/prelaunch/ 迁出，并同步写入目标分类列表、中英文 library.html、navigator.html、站内搜索与主页最新文章横幅。后续仍可随时点击「撤回至预上线」回退。
-            </Text>
+            <ScrollView style={s.dialogBodyScroll} showsVerticalScrollIndicator={false}>
+              <Text style={s.label}>选择正式归入的文章分类：</Text>
+              <View style={s.chipWrap}>
+                {categories.map((cat) => {
+                  const active = cat.key === targetCatKey;
+                  return (
+                    <Pressable
+                      key={cat.key}
+                      style={[s.chip, active && s.chipActive]}
+                      onPress={() => setTargetCatKey(cat.key)}
+                    >
+                      <Text style={[s.chipText, active && s.chipTextActive]}>{cat.anchor}</Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              <View style={s.switchRow}>
+                <Text style={s.switchLabel}>同时在新闻板块展示</Text>
+                <Switch
+                  value={publishAsNews}
+                  onValueChange={setPublishAsNews}
+                  trackColor={{ false: colors.border, true: colors.accent }}
+                />
+              </View>
+              {publishAsNews && (
+                <View style={s.newsOptionBox}>
+                  <Text style={s.label}>新闻形态：</Text>
+                  <View style={s.chipWrap}>
+                    <Pressable
+                      style={[s.chip, promoteNewsKind === 'text' && s.chipActive]}
+                      onPress={() => setPromoteNewsKind('text')}
+                    >
+                      <Text style={[s.chipText, promoteNewsKind === 'text' && s.chipTextActive]}>
+                        文字新闻
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      style={[s.chip, promoteNewsKind === 'poster' && s.chipActive]}
+                      onPress={() => setPromoteNewsKind('poster')}
+                    >
+                      <Text style={[s.chipText, promoteNewsKind === 'poster' && s.chipTextActive]}>
+                        海报新闻
+                      </Text>
+                    </Pressable>
+                  </View>
+                  {promoteNewsKind === 'poster' && (
+                    <>
+                      <Text style={s.label}>海报图片：</Text>
+                      {promotePosterUri ? (
+                        <Image
+                          source={{ uri: promotePosterUri }}
+                          style={s.posterPreview}
+                          resizeMode="contain"
+                        />
+                      ) : null}
+                      <Pressable style={s.pickPosterBtn} onPress={pickPromotePoster}>
+                        <Text style={s.pickPosterText}>
+                          {promotePosterUri ? '重新选择海报' : '选择海报图片'}
+                        </Text>
+                      </Pressable>
+                      <Text style={s.posterHint}>
+                        原图上传到 image/poster/，不压缩；海报新闻会替换主页左侧海报位，旧海报自动降级为右侧文字新闻。
+                      </Text>
+                    </>
+                  )}
+                </View>
+              )}
+              <Text style={s.dialogHint}>
+                确认后将从 library/prelaunch/ 迁出，并同步写入目标分类列表、中英文 library.html、navigator.html、站内搜索与主页最新文章横幅。后续仍可随时点击「撤回至预上线」回退。
+              </Text>
+            </ScrollView>
             <View style={s.dialogBtns}>
-              <Pressable style={s.dialogCancel} onPress={() => setPublishItem(null)}>
+              <Pressable style={s.dialogCancel} onPress={closePromoteModal}>
                 <Text style={s.dialogCancelText}>取消</Text>
               </Pressable>
               <Pressable style={s.dialogConfirm} onPress={confirmPromote}>
@@ -553,7 +643,44 @@ const createStyles = (COLORS: Palette) =>
       borderWidth: 1,
       borderColor: COLORS.border,
       padding: SPACING.md,
-      maxHeight: '80%',
+      maxHeight: '85%',
+    },
+    dialogBodyScroll: {
+      flexGrow: 0,
+      maxHeight: 420,
+    },
+    newsOptionBox: {
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      backgroundColor: COLORS.bgSubtle,
+      padding: SPACING.sm,
+      marginTop: SPACING.xs,
+    },
+    posterPreview: {
+      width: '100%',
+      height: 140,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      backgroundColor: COLORS.bg,
+      marginBottom: SPACING.xs,
+    },
+    pickPosterBtn: {
+      borderWidth: 1,
+      borderColor: COLORS.accent,
+      backgroundColor: COLORS.infoBg,
+      paddingVertical: 8,
+      alignItems: 'center',
+    },
+    pickPosterText: {
+      fontSize: 13,
+      color: COLORS.accent,
+      fontWeight: '600',
+    },
+    posterHint: {
+      fontSize: 11,
+      color: COLORS.textLight,
+      lineHeight: 16,
+      marginTop: 5,
     },
     dialogTitle: { fontSize: 16, fontWeight: '700', color: COLORS.text, marginBottom: 4 },
     dialogSub: { fontSize: 13.5, fontWeight: '600', color: COLORS.accent, marginBottom: SPACING.sm },

@@ -24,6 +24,7 @@ import { generateArticleHtml } from '../templates/article';
 import { nowFormatted } from './date-format';
 import { buildArticleFileSlug, generateArticleId, sanitizeArticleId } from './article-id';
 import { useDraftsStore } from '../store/drafts-store';
+import { prelaunchDraftId } from '../store/compose-store';
 import { usePrelaunchStore, type PrelaunchRemoteItem } from '../store/prelaunch-store';
 import type { TagColorMap } from './tag-colors';
 import type { ArticleFormData, NewsKind } from '../types';
@@ -300,9 +301,18 @@ export async function promotePrelaunchToPublish(opts: {
   const isNews = publishAsNews ?? parsedMeta?.isNews ?? false;
   const uploadTime = nowFormatted();
 
+  const syncedTags = (() => {
+    const base = [...(parsedMeta?.tags ?? [])].filter((t) => t !== '无');
+    const hasNews = base.includes('新闻');
+    if (isNews && !hasNews) return [...base, '新闻'];
+    if (!isNews && hasNews) return base.filter((t) => t !== '新闻');
+    return base;
+  })();
+
   const finalForm: ArticleFormData = parsedMeta
     ? {
         ...parsedMeta,
+        tags: syncedTags,
         category: targetCategory.key,
         isNews,
         hidden: false,
@@ -319,7 +329,7 @@ export async function promotePrelaunchToPublish(opts: {
         publishDate: uploadTime,
         lastModified: uploadTime,
         articleType: '信息文章',
-        tags: [],
+        tags: syncedTags,
         recordingDuration: '',
         bodyMarkdown: '',
         footerNote: '',
@@ -342,7 +352,15 @@ export async function promotePrelaunchToPublish(opts: {
   const posterPath = isNews && newsKind === 'poster' && posterBase64 ? `image/poster/${fileSlug}.png` : null;
 
   if (posterPath && posterBase64) {
+    let existingPosterSha: string | undefined;
+    try {
+      const exPoster = await getFile(posterPath);
+      existingPosterSha = exPoster.sha;
+    } catch {
+      existingPosterSha = undefined;
+    }
     await putFile(posterPath, posterBase64, {
+      sha: existingPosterSha,
       message: `新闻海报：${title}（移动端 App）`,
       contentIsBase64: true,
     });
@@ -482,6 +500,9 @@ export async function promotePrelaunchToPublish(opts: {
     publishedPath,
   });
 
+  // 正式上线后同步清理可能残留的同源预上线本地修改草稿
+  await useDraftsStore.getState().remove(prelaunchDraftId(prelaunchPath));
+
   await fetchPrelaunchItems();
   return { publishedPath, steps };
 }
@@ -497,6 +518,7 @@ export async function rollbackPrelaunchToDraft(prelaunchPath: string): Promise<s
   const md = bodyHtml !== null ? htmlToMarkdown(bodyHtml) : null;
 
   if (meta) {
+    await useDraftsStore.getState().remove(prelaunchDraftId(prelaunchPath));
     const draftForm: ArticleFormData = {
       ...meta,
       bodyMarkdown: md ?? bodyHtml ?? '',

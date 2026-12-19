@@ -2,10 +2,11 @@
 // 需求背景：正文与源码标签页锁定后，Android 上 editable=false 的 TextInput 自身不再响应滚动，
 // 用户既滑不动也看不了全文。此处用 ScrollView + 分段 Text 实现「可滑动浏览、绝对不可编辑」。
 // 任务 6：透传 scrollPosition 与 onScroll，使锁定前后与解锁前后的浏览位置无缝跟进。
-import React, { useMemo, useRef } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { FONT, SPACING, useTheme, type Palette } from '../theme';
 import { countAuthorWords } from '../lib/word-count';
+import { FastScrollSlider } from './FastScrollSlider';
 
 /** 每个 Text 块最多承载的行数（按行高约 21px 计，单块约 2900px，远离纹理上限） */
 const LINES_PER_CHUNK = 140;
@@ -62,6 +63,10 @@ export function ReadOnlyText({
   const chunks = useMemo(() => splitChunks(text), [text]);
   const scrollRef = useRef<ScrollView>(null);
   const restoredRef = useRef(false);
+  const [viewportH, setViewportH] = useState(0);
+  const [contentH, setContentH] = useState(0);
+  const [scrollYState, setScrollYState] = useState(scrollPosition);
+  const [sliderDragging, setSliderDragging] = useState(false);
 
   const restoreScroll = () => {
     if (!restoredRef.current && scrollPosition > 0) {
@@ -84,22 +89,47 @@ export function ReadOnlyText({
           <Text style={s.hintText}>{hint}</Text>
         </View>
       ) : null}
-      <ScrollView
-        ref={scrollRef}
-        style={s.scroll}
-        contentContainerStyle={s.scrollContent}
-        keyboardShouldPersistTaps="handled"
-        onLayout={restoreScroll}
-        onContentSizeChange={restoreScroll}
-        scrollEventThrottle={32}
-        onScroll={(e) => onScroll?.(e.nativeEvent.contentOffset.y)}
-      >
-        {chunks.map((chunk, i) => (
-          <Text key={i} style={[s.text, mono ? s.mono : s.prose]} selectable>
-            {chunk}
-          </Text>
-        ))}
-      </ScrollView>
+      <View style={s.scrollWrap}>
+        <ScrollView
+          ref={scrollRef}
+          style={s.scroll}
+          contentContainerStyle={s.scrollContent}
+          scrollEnabled={!sliderDragging}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          onLayout={(e) => {
+            setViewportH(e.nativeEvent.layout.height);
+            restoreScroll();
+          }}
+          onContentSizeChange={(_w, h) => {
+            setContentH(h);
+            restoreScroll();
+          }}
+          scrollEventThrottle={16}
+          onScroll={(e) => {
+            const y = e.nativeEvent.contentOffset.y;
+            setScrollYState(y);
+            onScroll?.(y);
+          }}
+        >
+          {chunks.map((chunk, i) => (
+            <Text key={i} style={[s.text, mono ? s.mono : s.prose]} selectable>
+              {chunk}
+            </Text>
+          ))}
+        </ScrollView>
+        <FastScrollSlider
+          scrollRef={scrollRef}
+          viewportHeight={viewportH}
+          contentHeight={contentH}
+          scrollY={scrollYState}
+          onScrollTo={(y) => {
+            setScrollYState(y);
+            onScroll?.(y);
+          }}
+          onDragStateChange={setSliderDragging}
+        />
+      </View>
       <Text style={s.counter}>
         {wordStats
           ? `正文 ${wordStats.bodyChars} 字${wordStats.footnoteChars ? ` · 脚注 ${wordStats.footnoteChars} 字 · 共 ${wordStats.totalChars} 字` : ''}`
@@ -120,8 +150,9 @@ const createStyles = (COLORS: Palette) =>
       borderColor: COLORS.border,
     },
     hintText: { fontSize: 11, color: COLORS.textLight },
+    scrollWrap: { flex: 1 },
     scroll: { flex: 1 },
-    scrollContent: { paddingHorizontal: SPACING.md, paddingTop: SPACING.md, paddingBottom: SPACING.xl },
+    scrollContent: { paddingLeft: SPACING.md, paddingRight: SPACING.md + 10, paddingTop: SPACING.md, paddingBottom: SPACING.xl },
     text: { color: COLORS.text },
     mono: { fontSize: 14, lineHeight: 21, fontFamily: 'monospace' },
     prose: { fontSize: FONT.size, lineHeight: FONT.lineHeight },

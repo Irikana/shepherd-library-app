@@ -6,6 +6,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { ReadOnlyText } from './ReadOnlyText';
+import { FastScrollSlider } from './FastScrollSlider';
 import { FONT, SPACING, useTheme, type Palette } from '../theme';
 import {
   createHistoryState,
@@ -48,6 +49,10 @@ export function CodeEditor({
   const localScrollRef = useRef(0);
   const restoredRef = useRef(false);
   const [keepKeyboard, setKeepKeyboard] = useState(true);
+  const [viewportH, setViewportH] = useState(0);
+  const [contentH, setContentH] = useState(0);
+  const [scrollYState, setScrollYState] = useState(scrollPosition ?? 0);
+  const [sliderDragging, setSliderDragging] = useState(false);
   const kbFocus = useKeyboardFocusController(scrollRef, localScrollRef);
 
   const historyRef = useRef<EditorHistoryState>(createHistoryState({ value }));
@@ -88,6 +93,7 @@ export function CodeEditor({
 
   const handleScroll = (y: number) => {
     localScrollRef.current = y;
+    setScrollYState(y);
     onScroll?.(y);
   };
 
@@ -173,49 +179,73 @@ export function CodeEditor({
         </View>
       </View>
 
-      <ScrollView
-        ref={scrollRef}
-        style={s.scrollArea}
-        contentContainerStyle={[s.scrollContent, { paddingBottom: bottomPad }]}
-        keyboardShouldPersistTaps="always"
-        keyboardDismissMode={keepKeyboard ? 'none' : 'on-drag'}
-        onLayout={restoreScroll}
-        onContentSizeChange={restoreScroll}
-        onScrollBeginDrag={kbFocus.markManualScroll}
-        scrollEventThrottle={32}
-        onScroll={(e) => handleScroll(e.nativeEvent.contentOffset.y)}
-      >
-        <TextInput
-          ref={inputRef}
-          style={[s.editor, mono ? s.mono : s.prose]}
-          value={value}
-          onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
-          onFocus={() => kbFocus.notifyInputFocus({ node: inputRef.current, text: value, lineHeight: mono ? 21 : 24 })}
-          onSelectionChange={(e) =>
-            kbFocus.notifySelectionChange({
-              node: inputRef.current,
-              text: value,
-              selectionStart: e.nativeEvent.selection.start,
-              lineHeight: mono ? 21 : 24,
-            })
-          }
-          onChangeText={(t) => {
-            historyRef.current = recordHistory(historyRef.current, { value: t }, { kind: 'typing', targetKey: 'code' });
-            syncHistoryFlags();
-            onChangeText(t);
+      <View style={s.scrollWrap}>
+        <ScrollView
+          ref={scrollRef}
+          style={s.scrollArea}
+          contentContainerStyle={[s.scrollContent, { paddingBottom: bottomPad }]}
+          scrollEnabled={!sliderDragging}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="always"
+          keyboardDismissMode={keepKeyboard ? 'none' : 'on-drag'}
+          onLayout={(e) => {
+            setViewportH(e.nativeEvent.layout.height);
+            restoreScroll();
           }}
-          placeholder={placeholder}
-          placeholderTextColor={colors.textLight}
-          multiline
-          textAlignVertical="top"
-          autoCapitalize="none"
-          autoCorrect={false}
-          autoFocus={autoFocus}
-          editable
-          scrollEnabled={false}
-          showSoftInputOnFocus
+          onContentSizeChange={(_w, h) => {
+            setContentH(h);
+            restoreScroll();
+          }}
+          onScrollBeginDrag={kbFocus.markManualScroll}
+          scrollEventThrottle={16}
+          onScroll={(e) => handleScroll(e.nativeEvent.contentOffset.y)}
+        >
+          <TextInput
+            ref={inputRef}
+            style={[s.editor, mono ? s.mono : s.prose]}
+            value={value}
+            onTouchStart={(e) => kbFocus.recordTapY(e.nativeEvent.pageY)}
+            onFocus={() => kbFocus.notifyInputFocus({ node: inputRef.current, text: value, lineHeight: mono ? 21 : 24 })}
+            onSelectionChange={(e) =>
+              kbFocus.notifySelectionChange({
+                node: inputRef.current,
+                text: value,
+                selectionStart: e.nativeEvent.selection.start,
+                lineHeight: mono ? 21 : 24,
+              })
+            }
+            onChangeText={(t) => {
+              historyRef.current = recordHistory(historyRef.current, { value: t }, { kind: 'typing', targetKey: 'code' });
+              syncHistoryFlags();
+              onChangeText(t);
+            }}
+            placeholder={placeholder}
+            placeholderTextColor={colors.textLight}
+            multiline
+            textAlignVertical="top"
+            autoCapitalize="none"
+            autoCorrect={false}
+            autoFocus={autoFocus}
+            editable
+            scrollEnabled={false}
+            showSoftInputOnFocus
+          />
+        </ScrollView>
+        <FastScrollSlider
+          scrollRef={scrollRef}
+          viewportHeight={viewportH}
+          contentHeight={contentH}
+          scrollY={scrollYState}
+          onScrollTo={(y) => {
+            kbFocus.markManualScroll();
+            handleScroll(y);
+          }}
+          onDragStateChange={(d) => {
+            if (d) kbFocus.markManualScroll();
+            setSliderDragging(d);
+          }}
         />
-      </ScrollView>
+      </View>
     </View>
   );
 }
@@ -262,10 +292,12 @@ const createStyles = (COLORS: Palette) =>
       paddingVertical: 3,
     },
     kbHideText: { fontSize: 11.5, color: '#fff', fontWeight: '700' },
+    scrollWrap: { flex: 1 },
     scrollArea: { flex: 1 },
     scrollContent: { flexGrow: 1 },
     editor: {
       padding: SPACING.md,
+      paddingRight: SPACING.md + 10,
       paddingBottom: SPACING.xl,
       color: COLORS.text,
       backgroundColor: COLORS.bg,
