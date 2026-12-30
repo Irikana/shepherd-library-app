@@ -2,11 +2,11 @@
 // 需求背景：正文与源码标签页锁定后，Android 上 editable=false 的 TextInput 自身不再响应滚动，
 // 用户既滑不动也看不了全文。此处用 ScrollView + 分段 Text 实现「可滑动浏览、绝对不可编辑」。
 // 任务 6：透传 scrollPosition 与 onScroll，使锁定前后与解锁前后的浏览位置无缝跟进。
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useMemo, useRef } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { FONT, SPACING, useTheme, type Palette } from '../theme';
 import { countAuthorWords } from '../lib/word-count';
-import { FastScrollSlider } from './FastScrollSlider';
+import { FastScrollSlider, type FastScrollSliderHandle } from './FastScrollSlider';
 
 /** 每个 Text 块最多承载的行数（按行高约 21px 计，单块约 2900px，远离纹理上限） */
 const LINES_PER_CHUNK = 140;
@@ -59,20 +59,21 @@ export function ReadOnlyText({
   countAsProse = false,
 }: ReadOnlyTextProps) {
   const { colors } = useTheme();
-  const s = createStyles(colors);
+  const s = useMemo(() => createStyles(colors), [colors]);
   const chunks = useMemo(() => splitChunks(text), [text]);
   const scrollRef = useRef<ScrollView>(null);
+  const sliderRef = useRef<FastScrollSliderHandle>(null);
+  const localScrollRef = useRef(scrollPosition);
+  const viewportHRef = useRef(0);
+  const contentHRef = useRef(0);
   const restoredRef = useRef(false);
-  const [viewportH, setViewportH] = useState(0);
-  const [contentH, setContentH] = useState(0);
-  const [scrollYState, setScrollYState] = useState(scrollPosition);
-  const [sliderDragging, setSliderDragging] = useState(false);
 
   const restoreScroll = () => {
     if (!restoredRef.current && scrollPosition > 0) {
       restoredRef.current = true;
       requestAnimationFrame(() => {
         scrollRef.current?.scrollTo({ y: scrollPosition, animated: false });
+        sliderRef.current?.syncScroll(scrollPosition);
       });
     }
   };
@@ -94,23 +95,26 @@ export function ReadOnlyText({
           ref={scrollRef}
           style={s.scroll}
           contentContainerStyle={s.scrollContent}
-          scrollEnabled={!sliderDragging}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
           onLayout={(e) => {
-            setViewportH(e.nativeEvent.layout.height);
+            viewportHRef.current = e.nativeEvent.layout.height;
+            sliderRef.current?.setMetrics(viewportHRef.current, contentHRef.current);
             restoreScroll();
           }}
           onContentSizeChange={(_w, h) => {
-            setContentH(h);
+            contentHRef.current = h;
+            sliderRef.current?.setMetrics(viewportHRef.current, contentHRef.current);
             restoreScroll();
           }}
           scrollEventThrottle={16}
           onScroll={(e) => {
             const y = e.nativeEvent.contentOffset.y;
-            setScrollYState(y);
-            onScroll?.(y);
+            localScrollRef.current = y;
+            sliderRef.current?.syncScroll(y);
           }}
+          onScrollEndDrag={() => onScroll?.(localScrollRef.current)}
+          onMomentumScrollEnd={() => onScroll?.(localScrollRef.current)}
         >
           {chunks.map((chunk, i) => (
             <Text key={i} style={[s.text, mono ? s.mono : s.prose]} selectable>
@@ -119,15 +123,15 @@ export function ReadOnlyText({
           ))}
         </ScrollView>
         <FastScrollSlider
+          ref={sliderRef}
           scrollRef={scrollRef}
-          viewportHeight={viewportH}
-          contentHeight={contentH}
-          scrollY={scrollYState}
-          onScrollTo={(y) => {
-            setScrollYState(y);
+          onScrollRefUpdate={(y) => {
+            localScrollRef.current = y;
+          }}
+          onScrollEnd={(y) => {
+            localScrollRef.current = y;
             onScroll?.(y);
           }}
-          onDragStateChange={setSliderDragging}
         />
       </View>
       <Text style={s.counter}>

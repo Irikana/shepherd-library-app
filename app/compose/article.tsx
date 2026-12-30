@@ -199,11 +199,17 @@ export function ComposeScreen({ entryType }: { entryType?: EntryType }) {
   const navigation = useNavigation();
   const { colors } = useTheme();
   const [tab, setTab] = React.useState<Tab>('meta');
-  const { form, locked, scrollPositions, setGeneratedHtml, setField, toggleLock, setScrollPosition } =
-    useComposeStore();
+  const form = useComposeStore((st) => st.form);
+  const locked = useComposeStore((st) => st.locked);
+  const setGeneratedHtml = useComposeStore((st) => st.setGeneratedHtml);
+  const setField = useComposeStore((st) => st.setField);
+  const toggleLock = useComposeStore((st) => st.toggleLock);
+  const setScrollPosition = useComposeStore((st) => st.setScrollPosition);
   const categories = useConfigStore((s) => s.categories);
-  const s = createStyles(colors);
+  const s = React.useMemo(() => createStyles(colors), [colors]);
   const isKnowledge = form.entryType === 'knowledge';
+  // 滚动位置仅用于恢复初始/切页进度，不订阅 scrollPositions 避免滚动时触发整页重渲染
+  const initialScroll = useComposeStore.getState().scrollPositions;
 
   // 标题栏与页签文案按条目类型分支
   useEffect(() => {
@@ -408,7 +414,7 @@ export function ComposeScreen({ entryType }: { entryType?: EntryType }) {
       <View style={s.content}>
         <View style={[s.page, tab !== 'meta' && s.pageHidden]}>
           <MetaForm
-            scrollPosition={scrollPositions.meta}
+            scrollPosition={initialScroll.meta}
             onScroll={(y) => setScrollPosition('meta', y)}
             extra={!isKnowledge && form.isNews ? <NewsOptions /> : undefined}
           />
@@ -428,7 +434,7 @@ export function ComposeScreen({ entryType }: { entryType?: EntryType }) {
                   ? `knowledge-hall/categories/${form.knowledgeCategory}`
                   : `library/${(categories.find((c) => c.key === form.category) ?? categories[0]).dir}`
               }
-              scrollPosition={scrollPositions.body}
+              scrollPosition={initialScroll.body}
               onScroll={(y) => setScrollPosition('body', y)}
             />
           </View>

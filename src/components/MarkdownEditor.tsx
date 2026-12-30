@@ -5,7 +5,7 @@
 // - 行内附着脚注小块（InlineFootnoteText）：免手敲 [^n]，点击原地展开编辑，按住左右拖动调位，删后自动重排
 // - 正文拆分：支持「光标拆分」与「按段全拆」（并支持合并回上一个正文块）
 // - 锁定/解锁滚动位置无缝同步（ScrollView <-> ReadOnlyText）
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   Image,
@@ -27,7 +27,7 @@ import { ReadOnlyText } from './ReadOnlyText';
 import { AssetPickerModal, type AssetPickResult } from './AssetPickerModal';
 import { InlineFootnoteText } from './InlineFootnoteText';
 import { MathBlockCard } from './MathBlockCard';
-import { FastScrollSlider } from './FastScrollSlider';
+import { FastScrollSlider, type FastScrollSliderHandle } from './FastScrollSlider';
 import { useTemplatesStore } from '../store/templates-store';
 import { SITE_BASE_URL } from '../lib/config';
 import { countAuthorWords } from '../lib/word-count';
@@ -364,7 +364,121 @@ function createEmptyBlock(type: BlockType, headingLevel: HeadingLevel = 2): Edit
   }
 }
 
-/** 块卡片专用拖动手柄（PanResponder 接管垂直拖拽，拖动时锁定外层 ScrollView，回传屏幕 pageY 供边缘加速滚动） */
+/** 生成块的单行摘要（用于拖动浮标卡片与紧凑排序模式） */
+function summarizeBlock(blk: EditorBlock, headingNum?: string): string {
+  if (blk.type === 'hr') return '水平分割线';
+  if (blk.type === 'image') return blk.title?.trim() || blk.content?.trim() || '图片';
+  if (blk.type === 'details') {
+    const t = blk.title?.trim() || '折叠块';
+    const c = (blk.content || '').replace(/\s+/g, ' ').trim();
+    return c ? `${t}：${c}` : t;
+  }
+  if (blk.type === 'code') {
+    const lang = blk.title?.trim() ? `[${blk.title.trim()}] ` : '';
+    const first = (blk.content || '').split('\n').find((l) => l.trim())?.trim() || '空代码块';
+    return `${lang}${first}`;
+  }
+  const clean = (blk.content || '').replace(/\s+/g, ' ').trim();
+  if (blk.type === 'heading') {
+    const prefix = headingNum ? `${headingNum} ` : '';
+    return clean ? `${prefix}${clean}` : `${prefix}（空标题）`;
+  }
+  return clean || `（空${BLOCK_META[blk.type].label}）`;
+}
+
+interface DragOverlayHandle {
+  show: (badge: string, summary: string, topY: number, statusText: string, moved: boolean) => void;
+  update: (topY: number, statusText: string, moved: boolean) => void;
+  setEdgeDir: (dir: -1 | 0 | 1) => void;
+  hide: () => void;
+}
+
+const GHOST_HEIGHT = 46;
+
+/** 拖动浮层（独立轻组件）：浮动紧凑预览卡 + 顶部/底部加速提示条，拖动期间 0 次重渲染编辑器 */
+const DragGhostOverlay = forwardRef<DragOverlayHandle, { colors: Palette }>(
+  function DragGhostOverlay({ colors }, ref) {
+    const s = useMemo(() => createStyles(colors), [colors]);
+    const [visible, setVisible] = useState(false);
+    const [info, setInfo] = useState({ badge: '', summary: '', statusText: '', moved: false });
+    const [edgeDir, setEdgeDirState] = useState<-1 | 0 | 1>(0);
+    const topAnim = useRef(new Animated.Value(0)).current;
+    const lastStatusRef = useRef('');
+    const lastMovedRef = useRef(false);
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        show: (badge, summary, topY, statusText, moved) => {
+          topAnim.setValue(topY);
+          lastStatusRef.current = statusText;
+          lastMovedRef.current = moved;
+          setEdgeDirState(0);
+          setInfo({ badge, summary, statusText, moved });
+          setVisible(true);
+        },
+        update: (topY, statusText, moved) => {
+          topAnim.setValue(topY);
+          if (statusText !== lastStatusRef.current || moved !== lastMovedRef.current) {
+            lastStatusRef.current = statusText;
+            lastMovedRef.current = moved;
+            setInfo((prev) => ({ ...prev, statusText, moved }));
+          }
+        },
+        setEdgeDir: (dir) => {
+          setEdgeDirState((prev) => (prev === dir ? prev : dir));
+        },
+        hide: () => {
+          lastStatusRef.current = '';
+          lastMovedRef.current = false;
+          setVisible(false);
+          setEdgeDirState(0);
+        },
+      }),
+      [topAnim],
+    );
+
+    if (!visible) return null;
+
+    return (
+      <View pointerEvents="none" style={s.dragOverlayWrap}>
+        {edgeDir === -1 && (
+          <View style={[s.edgeAutoBar, s.edgeAutoTop]}>
+            <Text style={s.edgeAutoText}>▲ 靠近顶部 · 加速上移中</Text>
+          </View>
+        )}
+        {edgeDir === 1 && (
+          <View style={[s.edgeAutoBar, s.edgeAutoBottom]}>
+            <Text style={s.edgeAutoText}>▼ 靠近底部 · 加速下移中</Text>
+          </View>
+        )}
+        <Animated.View
+          style={[
+            s.dragGhostCard,
+            { transform: [{ translateY: topAnim }] },
+          ]}
+        >
+          <View style={s.dragGhostGrip}>
+            <Text style={s.dragGhostGripText}>⋮⋮</Text>
+          </View>
+          <Text style={s.dragGhostBadge} numberOfLines={1}>
+            {info.badge}
+          </Text>
+          <Text style={s.dragGhostSummary} numberOfLines={1}>
+            {info.summary}
+          </Text>
+          <View style={[s.dragGhostTarget, info.moved && s.dragGhostTargetMoved]}>
+            <Text style={[s.dragGhostTargetText, info.moved && s.dragGhostTargetTextMoved]} numberOfLines={1}>
+              {info.statusText}
+            </Text>
+          </View>
+        </Animated.View>
+      </View>
+    );
+  },
+);
+
+/** 块卡片专用拖动手柄（PanResponder 接管垂直拖拽并原生阻断 ScrollView 抢手势，回传屏幕 pageY 供精准落点与边缘加速） */
 function BlockDragHandle({
   active,
   onStart,
@@ -375,10 +489,10 @@ function BlockDragHandle({
   active: boolean;
   onStart: (pageY: number) => void;
   onMove: (dy: number, pageY: number) => void;
-  onEnd: (dy: number) => void;
+  onEnd: (dy: number, pageY: number) => void;
   colors: Palette;
 }) {
-  const s = createStyles(colors);
+  const s = useMemo(() => createStyles(colors), [colors]);
   const cbRef = useRef({ onStart, onMove, onEnd });
   cbRef.current = { onStart, onMove, onEnd };
 
@@ -388,6 +502,7 @@ function BlockDragHandle({
         onStartShouldSetPanResponder: () => true,
         onMoveShouldSetPanResponder: () => true,
         onPanResponderTerminationRequest: () => false,
+        onShouldBlockNativeResponder: () => true,
         onPanResponderGrant: (e) => {
           cbRef.current.onStart(e.nativeEvent.pageY);
         },
@@ -395,18 +510,24 @@ function BlockDragHandle({
           const py = g.moveY > 0 ? g.moveY : e.nativeEvent.pageY;
           cbRef.current.onMove(g.dy, py);
         },
-        onPanResponderRelease: (_e, g) => {
-          cbRef.current.onEnd(g.dy);
+        onPanResponderRelease: (e, g) => {
+          const py = g.moveY > 0 ? g.moveY : e.nativeEvent.pageY;
+          cbRef.current.onEnd(g.dy, py);
         },
-        onPanResponderTerminate: (_e, g) => {
-          cbRef.current.onEnd(g.dy);
+        onPanResponderTerminate: (e, g) => {
+          const py = g.moveY > 0 ? g.moveY : e.nativeEvent.pageY;
+          cbRef.current.onEnd(g.dy, py);
         },
       }),
     [],
   );
 
   return (
-    <View {...pan.panHandlers} style={[s.dragHandle, active && s.dragHandleActive]}>
+    <View
+      {...pan.panHandlers}
+      hitSlop={{ top: 6, bottom: 6, left: 6, right: 4 }}
+      style={[s.dragHandle, active && s.dragHandleActive]}
+    >
       <Text style={[s.dragHandleText, active && s.dragHandleTextActive]}>⋮⋮</Text>
     </View>
   );
@@ -436,10 +557,11 @@ export function MarkdownEditor({
   const router = useRouter();
   const isKnowledge = entryType === 'knowledge';
   const { colors } = useTheme();
-  const s = createStyles(colors);
+  const s = useMemo(() => createStyles(colors), [colors]);
   const effectiveDir = currentDir ?? (isKnowledge ? 'knowledge-hall/categories/phenomenon' : 'library/paper');
 
   const [mode, setMode] = useState<'blocks' | 'raw'>('blocks');
+  const [sortMode, setSortMode] = useState(false);
   const [blocks, setBlocks] = useState<EditorBlock[]>(() => parseBlocksFromMarkdown(value));
   const lastSerializedRef = useRef<string>(value);
   const activeBlockIdRef = useRef<string | null>(blocks[0]?.id ?? null);
@@ -452,12 +574,12 @@ export function MarkdownEditor({
   const [keepKeyboard, setKeepKeyboard] = useState(true);
   const manualDismissRef = useRef(false);
 
-  // 块级拖动状态（PanResponder + Animated 实时跟随 + 屏幕上下边缘自动加速滚动）
+  // 块级拖动状态（绝对定位落点线 + 独立浮动紧凑预览卡 + 手指精准坐标命中 + 边缘加速，全程 0 次重渲染编辑器）
   const [draggingBlockId, setDraggingBlockId] = useState<string | null>(null);
-  const [dropTargetIndex, setDropTargetIndex] = useState<number | null>(null);
-  const [autoScrollDir, setAutoScrollDir] = useState<-1 | 0 | 1>(0);
   const [fnDragLockScroll, setFnDragLockScroll] = useState(false);
-  const dragAnimY = useRef(new Animated.Value(0)).current;
+  const dropLineTopAnim = useRef(new Animated.Value(0)).current;
+  const dropLineOpacityAnim = useRef(new Animated.Value(0)).current;
+  const dragOverlayRef = useRef<DragOverlayHandle>(null);
   const blockLayoutsRef = useRef<Record<string, { y: number; height: number }>>({});
   const blocksRef = useRef<EditorBlock[]>(blocks);
   blocksRef.current = blocks;
@@ -466,12 +588,9 @@ export function MarkdownEditor({
   const [insertSlotIndex, setInsertSlotIndex] = useState<number | null>(null);
   const assetInsertIndexRef = useRef<number | null>(null);
 
-  // 软件内快速滑块所需的视口/内容尺寸与滚动状态
+  // 软件内快速滑块（imperative handle 零重渲染同步）
   const scrollWrapRef = useRef<View>(null);
-  const [viewportH, setViewportH] = useState(0);
-  const [contentH, setContentH] = useState(0);
-  const [scrollYState, setScrollYState] = useState(scrollPosition ?? 0);
-  const [sliderDragging, setSliderDragging] = useState(false);
+  const sliderRef = useRef<FastScrollSliderHandle>(null);
   const viewportHRef = useRef(0);
   const contentHRef = useRef(0);
 
@@ -485,9 +604,12 @@ export function MarkdownEditor({
     blockId: string;
     fromIdx: number;
     startScrollY: number;
+    startPageY: number;
     fingerDy: number;
     fingerPageY: number;
-    dropIdx: number;
+    slot: number;
+    toIdx: number;
+    moved: boolean;
   } | null>(null);
   const edgeAutoScrollRef = useRef<{
     rafId: number | null;
@@ -596,13 +718,21 @@ export function MarkdownEditor({
       restoredRef.current = true;
       requestAnimationFrame(() => {
         scrollRef.current?.scrollTo({ y: currentScrollY, animated: false });
+        sliderRef.current?.syncScroll(currentScrollY);
       });
     }
   };
 
-  const handleScroll = (y: number) => {
+  const measureScrollViewport = () => {
+    scrollWrapRef.current?.measureInWindow((_x, y, _w, h) => {
+      if (h > 0) {
+        dragViewportWinRef.current = { top: y, bottom: y + h, height: h };
+      }
+    });
+  };
+
+  const handleScrollCommit = (y: number) => {
     localScrollRef.current = y;
-    setScrollYState(y);
     onScroll?.(y);
   };
 
@@ -634,6 +764,7 @@ export function MarkdownEditor({
     const wasOpen = kbFocus.kbVisibleRef.current && keepKeyboard && !manualDismissRef.current;
     const nextMode = mode === 'blocks' ? 'raw' : 'blocks';
     setInsertSlotIndex(null);
+    setSortMode(false);
     setMode(nextMode);
     if (wasOpen) {
       setTimeout(() => {
@@ -762,24 +893,59 @@ export function MarkdownEditor({
     commitBlocks(next, true);
   };
 
-  const computeDropIndex = (fromIdx: number, blockId: string, effectiveDy: number): number => {
+  /** 根据手指在内容坐标系中的真实 Y 位置计算目标插入缝隙（0..N）与精确落点线 Y，完全不受被拖块高度影响 */
+  const computeDropSlot = (
+    fromIdx: number,
+    pointerContentY: number,
+  ): { slot: number; toIdx: number; moved: boolean; indicatorY: number } => {
     const curBlocks = blocksRef.current;
-    const lay = blockLayoutsRef.current[blockId];
-    if (!lay) return fromIdx;
-    const draggedCenter = lay.y + lay.height / 2 + effectiveDy;
-    let target = fromIdx;
-    for (let i = 0; i < curBlocks.length; i++) {
-      if (i === fromIdx) continue;
-      const other = blockLayoutsRef.current[curBlocks[i].id];
-      if (!other) continue;
-      const mid = other.y + other.height / 2;
-      if (i < fromIdx && draggedCenter < mid) {
-        target = Math.min(target, i);
-      } else if (i > fromIdx && draggedCenter > mid) {
-        target = Math.max(target, i);
+    const n = curBlocks.length;
+    if (n <= 1) return { slot: 0, toIdx: 0, moved: false, indicatorY: 0 };
+
+    let slot = n;
+    let firstMeasured: { y: number; height: number } | null = null;
+    let lastMeasured: { y: number; height: number } | null = null;
+    const layouts: Array<{ y: number; height: number } | null> = new Array(n);
+
+    for (let i = 0; i < n; i++) {
+      const lay = blockLayoutsRef.current[curBlocks[i].id] ?? null;
+      layouts[i] = lay;
+      if (!lay) continue;
+      if (!firstMeasured) firstMeasured = lay;
+      lastMeasured = lay;
+      if (slot === n && pointerContentY < lay.y + lay.height / 2) {
+        slot = i;
       }
     }
-    return target;
+
+    let toIdx = fromIdx;
+    let moved = false;
+    if (slot < fromIdx) {
+      toIdx = slot;
+      moved = true;
+    } else if (slot > fromIdx + 1) {
+      toIdx = slot - 1;
+      moved = true;
+    }
+
+    let indicatorY = 0;
+    if (slot <= 0) {
+      indicatorY = firstMeasured ? Math.max(2, firstMeasured.y - 6) : 2;
+    } else if (slot >= n) {
+      indicatorY = lastMeasured ? lastMeasured.y + lastMeasured.height + 4 : 0;
+    } else {
+      const prevLay = layouts[slot - 1];
+      const nextLay = layouts[slot];
+      if (prevLay && nextLay) {
+        indicatorY = (prevLay.y + prevLay.height + nextLay.y) / 2 - 1.5;
+      } else if (nextLay) {
+        indicatorY = Math.max(2, nextLay.y - 6);
+      } else if (prevLay) {
+        indicatorY = prevLay.y + prevLay.height + 4;
+      }
+    }
+
+    return { slot, toIdx, moved, indicatorY };
   };
 
   const stopEdgeAutoScroll = () => {
@@ -791,7 +957,7 @@ export function MarkdownEditor({
     if (st.dir !== 0) {
       st.dir = 0;
       st.zoneEnteredAt = 0;
-      setAutoScrollDir(0);
+      dragOverlayRef.current?.setEdgeDir(0);
     }
   };
 
@@ -799,7 +965,7 @@ export function MarkdownEditor({
   const evalDragEdgeZone = (pageY: number): { dir: -1 | 0 | 1; depth: number } => {
     const vp = dragViewportWinRef.current;
     if (vp.height <= 40 || pageY <= 0) return { dir: 0, depth: 0 };
-    const edgeZone = Math.min(104, Math.max(60, vp.height * 0.22));
+    const edgeZone = Math.min(108, Math.max(64, vp.height * 0.22));
     if (pageY < vp.top + edgeZone) {
       const depth = Math.max(0, Math.min(1.5, (vp.top + edgeZone - pageY) / edgeZone));
       return { dir: -1, depth };
@@ -811,7 +977,48 @@ export function MarkdownEditor({
     return { dir: 0, depth: 0 };
   };
 
-  /** rAF 驱动的拖动边缘加速滚动循环：离边缘越近 + 持续停留越久，滚动速度平滑递增 */
+  const applyDragVisuals = (meta: NonNullable<typeof dragMetaRef.current>, isInitial = false) => {
+    const vp = dragViewportWinRef.current;
+    const lay = blockLayoutsRef.current[meta.blockId];
+    let pointerContentY: number;
+    let ghostTop: number;
+
+    if (vp.height > 40 && meta.fingerPageY > 0) {
+      const inVpY = meta.fingerPageY - vp.top;
+      pointerContentY = inVpY + localScrollRef.current;
+      ghostTop = Math.max(4, Math.min(vp.height - GHOST_HEIGHT - 4, inVpY - GHOST_HEIGHT / 2));
+    } else {
+      const baseY = (lay?.y ?? 0) + 18;
+      pointerContentY = baseY + meta.fingerDy + (localScrollRef.current - meta.startScrollY);
+      ghostTop = Math.max(4, pointerContentY - localScrollRef.current - GHOST_HEIGHT / 2);
+    }
+
+    const res = computeDropSlot(meta.fromIdx, pointerContentY);
+    meta.slot = res.slot;
+    meta.toIdx = res.toIdx;
+    meta.moved = res.moved;
+
+    dropLineTopAnim.setValue(res.indicatorY);
+    dropLineOpacityAnim.setValue(res.moved ? 1 : 0);
+
+    const statusText = res.moved ? `移至第 ${res.toIdx + 1} 位` : '当前位置';
+    if (isInitial) {
+      const blk = blocksRef.current[meta.fromIdx];
+      const badge = blk
+        ? blk.type === 'heading'
+          ? `H${blk.level ?? 2}`
+          : blk.type === 'callout'
+            ? '※ 提示'
+            : BLOCK_META[blk.type].badge
+        : '块';
+      const summary = blk ? summarizeBlock(blk, headingNumbers[blk.id]) : '';
+      dragOverlayRef.current?.show(badge, summary, ghostTop, statusText, res.moved);
+    } else {
+      dragOverlayRef.current?.update(ghostTop, statusText, res.moved);
+    }
+  };
+
+  /** rAF 驱动的拖动边缘加速滚动循环：离边缘越近 + 持续停留越久，滚动速度平滑递增（0 次重渲染编辑器） */
   const runEdgeAutoScrollTick = () => {
     const meta = dragMetaRef.current;
     const st = edgeAutoScrollRef.current;
@@ -830,17 +1037,17 @@ export function MarkdownEditor({
       st.dir = dir;
       st.zoneEnteredAt = now;
       st.lastTickAt = now;
-      setAutoScrollDir(dir);
+      dragOverlayRef.current?.setEdgeDir(dir);
     }
 
     const dt = Math.min(48, Math.max(8, now - (st.lastTickAt || now)));
     st.lastTickAt = now;
     const holdMs = Math.max(0, now - st.zoneEnteredAt);
 
-    // 空间二次加速（越贴边越快） × 停留时间渐进加速（最高约 3.8 倍），兼顾精细微调与长文高速穿越
-    const spatialFactor = 0.28 + 0.78 * depth * depth;
-    const timeBoost = 1 + Math.min(2.8, (holdMs / 800) * 1.6);
-    const step = dir * 5.5 * spatialFactor * timeBoost * (dt / 16.67);
+    // 空间二次加速（越贴边越快） × 停留时间渐进加速（最高约 4.2 倍），长文快速直达顶部/底部
+    const spatialFactor = 0.32 + 0.85 * depth * depth;
+    const timeBoost = 1 + Math.min(3.2, (holdMs / 750) * 1.8);
+    const step = dir * 6.5 * spatialFactor * timeBoost * (dt / 16.67);
 
     const maxScroll = Math.max(0, contentHRef.current - viewportHRef.current);
     const prevScroll = localScrollRef.current;
@@ -848,17 +1055,8 @@ export function MarkdownEditor({
 
     if (Math.abs(nextScroll - prevScroll) >= 0.5) {
       localScrollRef.current = nextScroll;
-      setScrollYState(nextScroll);
-      onScroll?.(nextScroll);
       scrollRef.current?.scrollTo({ y: nextScroll, animated: false });
-
-      const effectiveDy = meta.fingerDy + (nextScroll - meta.startScrollY);
-      dragAnimY.setValue(effectiveDy);
-      const nextDrop = computeDropIndex(meta.fromIdx, meta.blockId, effectiveDy);
-      if (nextDrop !== meta.dropIdx) {
-        meta.dropIdx = nextDrop;
-        setDropTargetIndex(nextDrop);
-      }
+      applyDragVisuals(meta, false);
     }
 
     st.rafId = requestAnimationFrame(runEdgeAutoScrollTick);
@@ -868,37 +1066,30 @@ export function MarkdownEditor({
     stopEdgeAutoScroll();
     setInsertSlotIndex(null);
     kbFocus.markManualScroll();
-    dragAnimY.setValue(0);
-    dragMetaRef.current = {
+    measureScrollViewport();
+    const meta = {
       blockId,
       fromIdx: idx,
       startScrollY: localScrollRef.current,
+      startPageY: pageY,
       fingerDy: 0,
       fingerPageY: pageY,
-      dropIdx: idx,
+      slot: idx,
+      toIdx: idx,
+      moved: false,
     };
-    scrollWrapRef.current?.measureInWindow((_x, y, _w, h) => {
-      if (h > 0) {
-        dragViewportWinRef.current = { top: y, bottom: y + h, height: h };
-      }
-    });
+    dragMetaRef.current = meta;
     setDraggingBlockId(blockId);
-    setDropTargetIndex(idx);
+    applyDragVisuals(meta, true);
   };
 
-  const moveBlockDrag = (blockId: string, fromIdx: number, dy: number, pageY: number) => {
+  const moveBlockDrag = (blockId: string, _fromIdx: number, dy: number, pageY: number) => {
     const meta = dragMetaRef.current;
     if (!meta || meta.blockId !== blockId) return;
     meta.fingerDy = dy;
-    if (pageY > 0) meta.fingerPageY = pageY;
+    meta.fingerPageY = pageY > 0 ? pageY : meta.startPageY + dy;
 
-    const effectiveDy = dy + (localScrollRef.current - meta.startScrollY);
-    dragAnimY.setValue(effectiveDy);
-    const nextDrop = computeDropIndex(fromIdx, blockId, effectiveDy);
-    if (nextDrop !== meta.dropIdx) {
-      meta.dropIdx = nextDrop;
-      setDropTargetIndex(nextDrop);
-    }
+    applyDragVisuals(meta, false);
 
     const { dir } = evalDragEdgeZone(meta.fingerPageY);
     const st = edgeAutoScrollRef.current;
@@ -907,7 +1098,7 @@ export function MarkdownEditor({
         st.dir = dir;
         st.zoneEnteredAt = Date.now();
         st.lastTickAt = Date.now();
-        setAutoScrollDir(dir);
+        dragOverlayRef.current?.setEdgeDir(dir);
         st.rafId = requestAnimationFrame(runEdgeAutoScrollTick);
       }
     } else if (st.rafId !== null) {
@@ -915,18 +1106,40 @@ export function MarkdownEditor({
     }
   };
 
-  const endBlockDrag = (blockId: string, fromIdx: number, dy: number) => {
+  const endBlockDrag = (blockId: string, fromIdx: number, dy: number, pageY: number) => {
     stopEdgeAutoScroll();
     const meta = dragMetaRef.current;
-    const startScrollY = meta?.startScrollY ?? localScrollRef.current;
-    const effectiveDy = dy + (localScrollRef.current - startScrollY);
-    const toIdx = computeDropIndex(fromIdx, blockId, effectiveDy);
+    let toIdx = fromIdx;
+    if (meta && meta.blockId === blockId) {
+      meta.fingerDy = dy;
+      if (pageY > 0) meta.fingerPageY = pageY;
+      else if (meta.fingerPageY <= 0 && meta.startPageY > 0) meta.fingerPageY = meta.startPageY + dy;
+      const vp = dragViewportWinRef.current;
+      const lay = blockLayoutsRef.current[blockId];
+      const pointerContentY =
+        vp.height > 40 && meta.fingerPageY > 0
+          ? meta.fingerPageY - vp.top + localScrollRef.current
+          : (lay?.y ?? 0) + 18 + dy + (localScrollRef.current - meta.startScrollY);
+      toIdx = computeDropSlot(fromIdx, pointerContentY).toIdx;
+    }
     dragMetaRef.current = null;
-    dragAnimY.setValue(0);
+    dropLineOpacityAnim.setValue(0);
+    dragOverlayRef.current?.hide();
     setDraggingBlockId(null);
-    setDropTargetIndex(null);
+    sliderRef.current?.syncScroll(localScrollRef.current);
+    onScroll?.(localScrollRef.current);
     if (toIdx !== fromIdx) {
       moveBlockToIndex(fromIdx, toIdx);
+    }
+  };
+
+  const handleToggleSortMode = () => {
+    if (!sortMode) {
+      dismissKeyboardManually();
+      setInsertSlotIndex(null);
+      setSortMode(true);
+    } else {
+      setSortMode(false);
     }
   };
 
@@ -1177,7 +1390,7 @@ export function MarkdownEditor({
         mono
         hint="已锁定：可上下滑动浏览，不能编辑；如需修改请先解锁"
         scrollPosition={currentScrollY}
-        onScroll={handleScroll}
+        onScroll={handleScrollCommit}
         countAsProse
       />
     );
@@ -1224,6 +1437,17 @@ export function MarkdownEditor({
               {mode === 'blocks' ? '▣ 块编辑' : '≡ 纯文本'}
             </Text>
           </Pressable>
+
+          {mode === 'blocks' && blocks.length > 1 && (
+            <Pressable
+              style={[s.toolBtn, sortMode ? s.toolBtnSortActive : s.toolBtnMode]}
+              onPress={handleToggleSortMode}
+            >
+              <Text style={[s.toolText, sortMode ? s.toolTextSortActive : s.toolTextAccent]}>
+                {sortMode ? '✓ 完成排序' : '⇅ 排序'}
+              </Text>
+            </Pressable>
+          )}
 
           <Pressable
             style={[s.toolBtn, s.toolBtnTemplates]}
@@ -1274,31 +1498,37 @@ export function MarkdownEditor({
         </ScrollView>
       </View>
 
-      {/* 编辑区（含右侧软件内快速滑动滑块与拖动边缘加速指示） */}
-      <View ref={scrollWrapRef} style={s.scrollWrap}>
+      {/* 编辑区（含右侧软件内快速滑动滑块 + 浮动拖动预览层） */}
+      <View ref={scrollWrapRef} style={s.scrollWrap} onLayout={measureScrollViewport}>
         {mode === 'raw' ? (
           <ScrollView
             ref={scrollRef}
             style={s.scrollArea}
             contentContainerStyle={[s.rawScrollContent, { paddingBottom: bottomPad }]}
-            scrollEnabled={!sliderDragging}
             showsVerticalScrollIndicator={false}
             keyboardShouldPersistTaps="always"
             keyboardDismissMode={keepKeyboard ? 'none' : 'on-drag'}
             onLayout={(e) => {
               const h = e.nativeEvent.layout.height;
               viewportHRef.current = h;
-              setViewportH(h);
+              sliderRef.current?.setMetrics(h, contentHRef.current);
+              measureScrollViewport();
               restoreScroll();
             }}
             onContentSizeChange={(_w, h) => {
               contentHRef.current = h;
-              setContentH(h);
+              sliderRef.current?.setMetrics(viewportHRef.current, h);
               restoreScroll();
             }}
             onScrollBeginDrag={kbFocus.markManualScroll}
             scrollEventThrottle={16}
-            onScroll={(e) => handleScroll(e.nativeEvent.contentOffset.y)}
+            onScroll={(e) => {
+              const y = e.nativeEvent.contentOffset.y;
+              localScrollRef.current = y;
+              sliderRef.current?.syncScroll(y);
+            }}
+            onScrollEndDrag={() => handleScrollCommit(localScrollRef.current)}
+            onMomentumScrollEnd={() => handleScrollCommit(localScrollRef.current)}
           >
             <TextInput
               ref={rawInputRef}
@@ -1349,145 +1579,223 @@ export function MarkdownEditor({
           <ScrollView
             ref={scrollRef}
             style={s.scrollArea}
-            contentContainerStyle={[s.blocksContainer, { paddingBottom: bottomPad }]}
-            scrollEnabled={!draggingBlockId && !fnDragLockScroll && !sliderDragging}
+            contentContainerStyle={[
+              sortMode ? s.sortContainer : s.blocksContainer,
+              { paddingBottom: bottomPad },
+            ]}
+            scrollEnabled={!draggingBlockId && !fnDragLockScroll}
             showsVerticalScrollIndicator={false}
             keyboardShouldPersistTaps="always"
             keyboardDismissMode={keepKeyboard ? 'none' : 'on-drag'}
             onLayout={(e) => {
               const h = e.nativeEvent.layout.height;
               viewportHRef.current = h;
-              setViewportH(h);
+              sliderRef.current?.setMetrics(h, contentHRef.current);
+              measureScrollViewport();
               restoreScroll();
             }}
             onContentSizeChange={(_w, h) => {
               contentHRef.current = h;
-              setContentH(h);
+              sliderRef.current?.setMetrics(viewportHRef.current, h);
               restoreScroll();
             }}
             onScrollBeginDrag={kbFocus.markManualScroll}
             scrollEventThrottle={16}
-            onScroll={(e) => handleScroll(e.nativeEvent.contentOffset.y)}
+            onScroll={(e) => {
+              const y = e.nativeEvent.contentOffset.y;
+              localScrollRef.current = y;
+              sliderRef.current?.syncScroll(y);
+            }}
+            onScrollEndDrag={() => handleScrollCommit(localScrollRef.current)}
+            onMomentumScrollEnd={() => handleScrollCommit(localScrollRef.current)}
           >
-            {(() => {
-              const insertOptions = BLOCK_INSERT_OPTIONS.filter((o) => !isKnowledge || !o.articleOnly);
-              const renderInsertSlot = (slotIdx: number, edgeLabel?: string) => {
-                if (draggingBlockId !== null) return null;
-                const isOpen = insertSlotIndex === slotIdx;
-                if (isOpen) {
+            {sortMode && blocks.length > 1 ? (
+              <>
+                <View style={s.sortBanner}>
+                  <Text style={s.sortBannerText}>
+                    紧凑排序：按住左侧 ⋮⋮ 上下拖动（拖近顶部/底部自动加速），或点右侧按钮快移
+                  </Text>
+                  <Pressable style={s.sortDoneBtn} onPress={handleToggleSortMode}>
+                    <Text style={s.sortDoneText}>完成</Text>
+                  </Pressable>
+                </View>
+                {blocks.map((blk, idx) => {
+                  const meta = BLOCK_META[blk.type];
+                  const isDraggingThis = draggingBlockId === blk.id;
+                  const badge =
+                    blk.type === 'heading'
+                      ? `H${blk.level ?? 2}`
+                      : blk.type === 'callout'
+                        ? '※'
+                        : meta.badge;
                   return (
-                    <View key={`slot-open-${slotIdx}`} style={s.insertPanel}>
-                      <View style={s.insertPanelHead}>
-                        <Text style={s.insertPanelTitle}>
-                          {slotIdx === 0
-                            ? '在顶部插入新块'
-                            : slotIdx >= blocks.length
-                              ? '在末尾插入新块'
-                              : `在第 ${slotIdx} 块与第 ${slotIdx + 1} 块之间插入`}
-                        </Text>
-                        <Pressable style={s.insertCloseBtn} onPress={() => setInsertSlotIndex(null)}>
-                          <Text style={s.insertCloseText}>收起</Text>
+                    <View
+                      key={blk.id}
+                      onLayout={(e) => {
+                        const { y, height } = e.nativeEvent.layout;
+                        blockLayoutsRef.current[blk.id] = { y, height };
+                      }}
+                      style={[s.sortCard, isDraggingThis && s.blockCardPlaceholder]}
+                    >
+                      <BlockDragHandle
+                        active={isDraggingThis}
+                        onStart={(py) => startBlockDrag(blk.id, idx, py)}
+                        onMove={(dy, py) => moveBlockDrag(blk.id, idx, dy, py)}
+                        onEnd={(dy, py) => endBlockDrag(blk.id, idx, dy, py)}
+                        colors={colors}
+                      />
+                      <Text style={s.sortIndex}>{idx + 1}</Text>
+                      <Text style={s.sortBadge} numberOfLines={1}>
+                        {badge}
+                      </Text>
+                      <Text style={s.sortSummary} numberOfLines={1}>
+                        {summarizeBlock(blk, headingNumbers[blk.id])}
+                      </Text>
+                      <View style={s.sortQuickBtns}>
+                        <Pressable
+                          style={[s.blkBtn, idx === 0 && s.blkBtnDisabled]}
+                          disabled={idx === 0}
+                          onPress={() => moveBlockToIndex(idx, 0)}
+                        >
+                          <Text style={s.blkBtnText}>顶</Text>
                         </Pressable>
-                      </View>
-                      <View style={s.insertChipWrap}>
-                        {insertOptions.map((opt) => (
-                          <Pressable
-                            key={opt.key}
-                            style={s.insertChip}
-                            onPress={() => handleSlotInsertPick(slotIdx, opt.key)}
-                          >
-                            <Text style={s.insertChipText}>+ {opt.label}</Text>
-                          </Pressable>
-                        ))}
+                        <Pressable
+                          style={[s.blkBtn, idx === 0 && s.blkBtnDisabled]}
+                          disabled={idx === 0}
+                          onPress={() => moveBlockToIndex(idx, idx - 1)}
+                        >
+                          <Text style={s.blkBtnText}>↑</Text>
+                        </Pressable>
+                        <Pressable
+                          style={[s.blkBtn, idx === blocks.length - 1 && s.blkBtnDisabled]}
+                          disabled={idx === blocks.length - 1}
+                          onPress={() => moveBlockToIndex(idx, idx + 1)}
+                        >
+                          <Text style={s.blkBtnText}>↓</Text>
+                        </Pressable>
+                        <Pressable
+                          style={[s.blkBtn, idx === blocks.length - 1 && s.blkBtnDisabled]}
+                          disabled={idx === blocks.length - 1}
+                          onPress={() => moveBlockToIndex(idx, blocks.length - 1)}
+                        >
+                          <Text style={s.blkBtnText}>底</Text>
+                        </Pressable>
                       </View>
                     </View>
                   );
-                }
-                return (
-                  <Pressable
-                    key={`slot-btn-${slotIdx}`}
-                    style={s.insertSlotRow}
-                    hitSlop={{ top: 4, bottom: 4, left: 8, right: 8 }}
-                    onPress={() => setInsertSlotIndex(slotIdx)}
-                    accessibilityLabel={edgeLabel || '在此处插入新块'}
-                  >
-                    <View style={s.insertSlotLine} />
-                    <View style={s.insertSlotPill}>
-                      <Text style={s.insertSlotPillText}>{edgeLabel || '+ 插入块'}</Text>
-                    </View>
-                    <View style={s.insertSlotLine} />
-                  </Pressable>
-                );
-              };
-
-              return (
-                <>
-                  {blocks.map((blk, idx) => {
-                    const meta = BLOCK_META[blk.type];
-                    const isDraggingThis = draggingBlockId === blk.id;
-                    const showDropBefore =
-                      draggingBlockId !== null &&
-                      dropTargetIndex === idx &&
-                      blocks.findIndex((b) => b.id === draggingBlockId) > idx;
-                    const showDropAfter =
-                      draggingBlockId !== null &&
-                      dropTargetIndex === idx &&
-                      blocks.findIndex((b) => b.id === draggingBlockId) < idx;
-
-                    const boxStyle =
-                      blk.type === 'blue-box'
-                        ? s.cardBlue
-                        : blk.type === 'quote-box'
-                          ? s.cardGrey
-                          : blk.type === 'red-box'
-                            ? s.cardRed
-                            : blk.type === 'callout'
-                              ? s.cardCallout
-                              : blk.type === 'heading'
-                                ? s.cardHeading
-                                : blk.type === 'math'
-                                  ? s.cardMath
-                                  : null;
-
-                    const prevIsText = idx > 0 && blocks[idx - 1].type === 'text';
-                    const canSplitPara =
-                      blk.type === 'text' &&
-                      (blk.content.includes('\n') || blk.content.trim().length >= 10);
-
+                })}
+              </>
+            ) : (
+              (() => {
+                const insertOptions = BLOCK_INSERT_OPTIONS.filter((o) => !isKnowledge || !o.articleOnly);
+                const renderInsertSlot = (slotIdx: number, edgeLabel?: string) => {
+                  const isOpen = insertSlotIndex === slotIdx && draggingBlockId === null;
+                  if (isOpen) {
                     return (
-                      <React.Fragment key={blk.id}>
-                        {renderInsertSlot(idx, idx === 0 ? '+ 顶部插入块' : '+ 块间插入')}
-                        {showDropBefore && <View style={s.dropIndicator} />}
-                        <Animated.View
-                          onLayout={(e) => {
-                            const { y, height } = e.nativeEvent.layout;
-                            blockLayoutsRef.current[blk.id] = { y, height };
-                          }}
-                          style={[
-                            s.blockCard,
-                            boxStyle,
-                            isDraggingThis && s.blockCardDragging,
-                            isDraggingThis && { transform: [{ translateY: dragAnimY }] },
-                          ]}
-                        >
-                          {/* 块头部：真拖动手柄 + 类型标签 + 拆分/合并/微调/删除 */}
-                          <View style={s.blockHeader}>
-                            <View style={s.blockHeaderLeft}>
-                              <BlockDragHandle
-                                active={isDraggingThis}
-                                onStart={(py) => startBlockDrag(blk.id, idx, py)}
-                                onMove={(dy, py) => moveBlockDrag(blk.id, idx, dy, py)}
-                                onEnd={(dy) => endBlockDrag(blk.id, idx, dy)}
-                                colors={colors}
-                              />
-                              <Text style={s.blockBadge}>
-                                {blk.type === 'heading'
-                                  ? `H${blk.level ?? 2}${headingNumbers[blk.id] ? ` · ${headingNumbers[blk.id]}` : ''}`
-                                  : blk.type === 'callout'
-                                    ? '※ 提示条'
-                                    : meta.badge}
-                              </Text>
-                            </View>
+                      <View key={`slot-open-${slotIdx}`} style={s.insertPanel}>
+                        <View style={s.insertPanelHead}>
+                          <Text style={s.insertPanelTitle}>
+                            {slotIdx === 0
+                              ? '在顶部插入新块'
+                              : slotIdx >= blocks.length
+                                ? '在末尾插入新块'
+                                : `在第 ${slotIdx} 块与第 ${slotIdx + 1} 块之间插入`}
+                          </Text>
+                          <Pressable style={s.insertCloseBtn} onPress={() => setInsertSlotIndex(null)}>
+                            <Text style={s.insertCloseText}>收起</Text>
+                          </Pressable>
+                        </View>
+                        <View style={s.insertChipWrap}>
+                          {insertOptions.map((opt) => (
+                            <Pressable
+                              key={opt.key}
+                              style={s.insertChip}
+                              onPress={() => handleSlotInsertPick(slotIdx, opt.key)}
+                            >
+                              <Text style={s.insertChipText}>+ {opt.label}</Text>
+                            </Pressable>
+                          ))}
+                        </View>
+                      </View>
+                    );
+                  }
+                  // 拖动期间保留插入槽占位高度（仅隐藏透明度），彻底避免拖动起手瞬间整页向上跳动
+                  return (
+                    <Pressable
+                      key={`slot-btn-${slotIdx}`}
+                      style={[s.insertSlotRow, draggingBlockId !== null && s.insertSlotHidden]}
+                      pointerEvents={draggingBlockId !== null ? 'none' : 'auto'}
+                      hitSlop={{ top: 4, bottom: 4, left: 8, right: 8 }}
+                      onPress={() => setInsertSlotIndex(slotIdx)}
+                      accessibilityLabel={edgeLabel || '在此处插入新块'}
+                    >
+                      <View style={s.insertSlotLine} />
+                      <View style={s.insertSlotPill}>
+                        <Text style={s.insertSlotPillText}>{edgeLabel || '+ 插入块'}</Text>
+                      </View>
+                      <View style={s.insertSlotLine} />
+                    </Pressable>
+                  );
+                };
+
+                return (
+                  <>
+                    {blocks.map((blk, idx) => {
+                      const meta = BLOCK_META[blk.type];
+                      const isDraggingThis = draggingBlockId === blk.id;
+
+                      const boxStyle =
+                        blk.type === 'blue-box'
+                          ? s.cardBlue
+                          : blk.type === 'quote-box'
+                            ? s.cardGrey
+                            : blk.type === 'red-box'
+                              ? s.cardRed
+                              : blk.type === 'callout'
+                                ? s.cardCallout
+                                : blk.type === 'heading'
+                                  ? s.cardHeading
+                                  : blk.type === 'math'
+                                    ? s.cardMath
+                                    : null;
+
+                      const prevIsText = idx > 0 && blocks[idx - 1].type === 'text';
+                      const canSplitPara =
+                        blk.type === 'text' &&
+                        (blk.content.includes('\n') || blk.content.trim().length >= 10);
+
+                      return (
+                        <React.Fragment key={blk.id}>
+                          {renderInsertSlot(idx, idx === 0 ? '+ 顶部插入块' : '+ 块间插入')}
+                          <View
+                            onLayout={(e) => {
+                              const { y, height } = e.nativeEvent.layout;
+                              blockLayoutsRef.current[blk.id] = { y, height };
+                            }}
+                            style={[
+                              s.blockCard,
+                              boxStyle,
+                              isDraggingThis && s.blockCardPlaceholder,
+                            ]}
+                          >
+                            {/* 块头部：真拖动手柄 + 类型标签 + 拆分/合并/微调/删除 */}
+                            <View style={s.blockHeader}>
+                              <View style={s.blockHeaderLeft}>
+                                <BlockDragHandle
+                                  active={isDraggingThis}
+                                  onStart={(py) => startBlockDrag(blk.id, idx, py)}
+                                  onMove={(dy, py) => moveBlockDrag(blk.id, idx, dy, py)}
+                                  onEnd={(dy, py) => endBlockDrag(blk.id, idx, dy, py)}
+                                  colors={colors}
+                                />
+                                <Text style={s.blockBadge}>
+                                  {blk.type === 'heading'
+                                    ? `H${blk.level ?? 2}${headingNumbers[blk.id] ? ` · ${headingNumbers[blk.id]}` : ''}`
+                                    : blk.type === 'callout'
+                                      ? '※ 提示条'
+                                      : meta.badge}
+                                </Text>
+                              </View>
 
                             <View style={s.blockActions}>
                               {/* 正文块拆分与合并操作 */}
@@ -1839,8 +2147,7 @@ export function MarkdownEditor({
                               onDragLockScroll={setFnDragLockScroll}
                             />
                           )}
-                        </Animated.View>
-                        {showDropAfter && <View style={s.dropIndicator} />}
+                        </View>
                       </React.Fragment>
                     );
                   })}
@@ -1848,81 +2155,87 @@ export function MarkdownEditor({
                   {insertSlotIndex === blocks.length && renderInsertSlot(blocks.length)}
                 </>
               );
-            })()}
+            })()
+            )}
 
-            {/* 底部快捷添加区 */}
-            <View style={s.quickAddRow}>
-              <Pressable
-                style={s.addBlockBtn}
-                onPress={() => insertBlockAtIndex(blocks.length, createEmptyBlock('text'), true)}
-              >
-                <Text style={s.addBlockText}>+ 正文段</Text>
-              </Pressable>
-              <Pressable
-                style={s.addBlockBtn}
-                onPress={() => insertBlockAtIndex(blocks.length, createEmptyBlock('heading', 2), true)}
-              >
-                <Text style={s.addBlockText}>+ 标题块</Text>
-              </Pressable>
-              <Pressable
-                style={s.addBlockBtn}
-                onPress={() => insertBlockAtIndex(blocks.length, createEmptyBlock('math'), true)}
-              >
-                <Text style={s.addBlockText}>+ 公式块</Text>
-              </Pressable>
-              <Pressable
-                style={[s.addBlockBtn, insertSlotIndex === blocks.length && s.addBlockBtnActive]}
-                onPress={() =>
-                  setInsertSlotIndex((cur) => (cur === blocks.length ? null : blocks.length))
-                }
-              >
-                <Text
-                  style={[s.addBlockText, insertSlotIndex === blocks.length && s.addBlockTextActive]}
+            {/* 底部快捷添加区（紧凑排序模式下隐藏） */}
+            {!sortMode && (
+              <View style={s.quickAddRow}>
+                <Pressable
+                  style={s.addBlockBtn}
+                  onPress={() => insertBlockAtIndex(blocks.length, createEmptyBlock('text'), true)}
                 >
-                  + 更多
-                </Text>
-              </Pressable>
-            </View>
+                  <Text style={s.addBlockText}>+ 正文段</Text>
+                </Pressable>
+                <Pressable
+                  style={s.addBlockBtn}
+                  onPress={() => insertBlockAtIndex(blocks.length, createEmptyBlock('heading', 2), true)}
+                >
+                  <Text style={s.addBlockText}>+ 标题块</Text>
+                </Pressable>
+                <Pressable
+                  style={s.addBlockBtn}
+                  onPress={() => insertBlockAtIndex(blocks.length, createEmptyBlock('math'), true)}
+                >
+                  <Text style={s.addBlockText}>+ 公式块</Text>
+                </Pressable>
+                <Pressable
+                  style={[s.addBlockBtn, insertSlotIndex === blocks.length && s.addBlockBtnActive]}
+                  onPress={() =>
+                    setInsertSlotIndex((cur) => (cur === blocks.length ? null : blocks.length))
+                  }
+                >
+                  <Text
+                    style={[s.addBlockText, insertSlotIndex === blocks.length && s.addBlockTextActive]}
+                  >
+                    + 更多
+                  </Text>
+                </Pressable>
+              </View>
+            )}
+
+            {/* 绝对定位拖动落点指示条（Animated 驱动，拖动全程 0 布局抖动 / 0 编辑器重渲染） */}
+            <Animated.View
+              pointerEvents="none"
+              style={[
+                s.dropLineAbs,
+                {
+                  opacity: dropLineOpacityAnim,
+                  transform: [{ translateY: dropLineTopAnim }],
+                },
+              ]}
+            >
+              <View style={s.dropLineCap} />
+              <View style={s.dropLineBar} />
+              <View style={s.dropLineCap} />
+            </Animated.View>
           </ScrollView>
         )}
 
-        {/* 拖动块靠近屏幕上下方时的边缘加速滚动提示条 */}
-        {draggingBlockId !== null && autoScrollDir === -1 && (
-          <View pointerEvents="none" style={[s.edgeAutoBar, s.edgeAutoTop]}>
-            <Text style={s.edgeAutoText}>▲ 靠近顶部 · 加速上移中</Text>
-          </View>
-        )}
-        {draggingBlockId !== null && autoScrollDir === 1 && (
-          <View pointerEvents="none" style={[s.edgeAutoBar, s.edgeAutoBottom]}>
-            <Text style={s.edgeAutoText}>▼ 靠近底部 · 加速下移中</Text>
-          </View>
-        )}
+        {/* 拖动浮层：紧凑跟随预览卡 + 上下边缘加速指示条（独立轻组件） */}
+        <DragGhostOverlay ref={dragOverlayRef} colors={colors} />
 
-        {/* 软件内右侧快速滑动滑块（长篇内容一键速滑） */}
+        {/* 软件内右侧快速滑动滑块（零重渲染同步，长篇内容丝滑速滑） */}
         <FastScrollSlider
+          ref={sliderRef}
           scrollRef={scrollRef}
-          viewportHeight={viewportH}
-          contentHeight={contentH}
-          scrollY={scrollYState}
-          disabled={draggingBlockId !== null || fnDragLockScroll}
-          onScrollTo={(y) => {
-            kbFocus.markManualScroll();
-            handleScroll(y);
+          hidden={draggingBlockId !== null || fnDragLockScroll}
+          onDragStart={kbFocus.markManualScroll}
+          onScrollRefUpdate={(y) => {
+            localScrollRef.current = y;
           }}
-          onDragStateChange={(d) => {
-            if (d) kbFocus.markManualScroll();
-            setSliderDragging(d);
-          }}
+          onScrollEnd={handleScrollCommit}
           formatLabel={
             mode === 'blocks' && blocks.length > 1
               ? (ratio, targetY) => {
+                  const curBlocks = blocksRef.current;
                   const pct = Math.round(ratio * 100);
                   let curIdx = 0;
-                  for (let i = 0; i < blocks.length; i++) {
-                    const lay = blockLayoutsRef.current[blocks[i].id];
+                  for (let i = 0; i < curBlocks.length; i++) {
+                    const lay = blockLayoutsRef.current[curBlocks[i].id];
                     if (lay && lay.y <= targetY + 40) curIdx = i;
                   }
-                  return `第 ${curIdx + 1}/${blocks.length} 块 · ${pct}%`;
+                  return `第 ${curIdx + 1}/${curBlocks.length} 块 · ${pct}%`;
                 }
               : undefined
           }
@@ -2110,11 +2423,13 @@ const createStyles = (COLORS: Palette) =>
       alignItems: 'center',
     },
     toolBtnMode: { borderColor: COLORS.accent, backgroundColor: COLORS.bgMuted },
+    toolBtnSortActive: { borderColor: COLORS.accent, backgroundColor: COLORS.accent },
     toolBtnTemplates: { borderColor: COLORS.accent, backgroundColor: COLORS.infoBg },
     toolBtnSection: { borderColor: COLORS.accent, backgroundColor: COLORS.bgMuted },
     toolBtnSymbols: { borderColor: COLORS.border, backgroundColor: COLORS.bg },
     toolText: { fontSize: 13, color: COLORS.text, fontWeight: '500' },
     toolTextAccent: { color: COLORS.accent, fontWeight: '600' },
+    toolTextSortActive: { color: '#fff', fontWeight: '700' },
     scrollWrap: { flex: 1, position: 'relative' },
     scrollArea: { flex: 1, backgroundColor: COLORS.bg },
     rawScrollContent: { flexGrow: 1 },
@@ -2130,17 +2445,94 @@ const createStyles = (COLORS: Palette) =>
       textAlignVertical: 'top',
     },
     blocksContainer: {
+      position: 'relative',
       paddingLeft: SPACING.sm,
-      paddingRight: SPACING.sm + 14,
+      paddingRight: SPACING.sm + 16,
       paddingTop: SPACING.xs,
       paddingBottom: SPACING.xl,
       gap: 2,
+    },
+    sortContainer: {
+      position: 'relative',
+      paddingLeft: SPACING.sm,
+      paddingRight: SPACING.sm + 16,
+      paddingTop: SPACING.sm,
+      paddingBottom: SPACING.xl,
+      gap: 8,
+    },
+    sortBanner: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+      borderWidth: 1,
+      borderColor: COLORS.accent,
+      backgroundColor: COLORS.infoBg,
+      paddingHorizontal: SPACING.sm,
+      paddingVertical: 6,
+      marginBottom: 2,
+    },
+    sortBannerText: {
+      flex: 1,
+      fontSize: 11.5,
+      color: COLORS.accent,
+      lineHeight: 16,
+    },
+    sortDoneBtn: {
+      backgroundColor: COLORS.accent,
+      paddingHorizontal: 10,
+      paddingVertical: 4,
+    },
+    sortDoneText: {
+      fontSize: 12,
+      color: '#fff',
+      fontWeight: '700',
+    },
+    sortCard: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      backgroundColor: COLORS.bg,
+      paddingHorizontal: 6,
+      paddingVertical: 7,
+      minHeight: 44,
+    },
+    sortIndex: {
+      width: 22,
+      textAlign: 'center',
+      fontSize: 11.5,
+      fontWeight: '700',
+      color: COLORS.accent,
+    },
+    sortBadge: {
+      fontSize: 10.5,
+      fontWeight: '700',
+      color: COLORS.textSecondary,
+      backgroundColor: COLORS.bgMuted,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      paddingHorizontal: 5,
+      paddingVertical: 1,
+    },
+    sortSummary: {
+      flex: 1,
+      fontSize: 12.5,
+      color: COLORS.text,
+    },
+    sortQuickBtns: {
+      flexDirection: 'row',
+      gap: 3,
     },
     insertSlotRow: {
       flexDirection: 'row',
       alignItems: 'center',
       paddingVertical: 3,
       gap: 6,
+    },
+    insertSlotHidden: {
+      opacity: 0,
     },
     insertSlotLine: {
       flex: 1,
@@ -2208,6 +2600,95 @@ const createStyles = (COLORS: Palette) =>
       color: COLORS.accent,
       fontWeight: '600',
     },
+    dragOverlayWrap: {
+      ...StyleSheet.absoluteFillObject,
+      zIndex: 110,
+    },
+    dragGhostCard: {
+      position: 'absolute',
+      top: 0,
+      left: SPACING.sm,
+      right: SPACING.sm + 16,
+      height: GHOST_HEIGHT,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      paddingHorizontal: 8,
+      backgroundColor: COLORS.bg,
+      borderWidth: 2,
+      borderColor: COLORS.accent,
+      elevation: 8,
+      shadowColor: '#000',
+      shadowOpacity: 0.18,
+      shadowRadius: 8,
+      shadowOffset: { width: 0, height: 4 },
+    },
+    dragGhostGrip: {
+      backgroundColor: COLORS.accent,
+      paddingHorizontal: 6,
+      paddingVertical: 4,
+    },
+    dragGhostGripText: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: '#fff',
+      letterSpacing: -1,
+    },
+    dragGhostBadge: {
+      fontSize: 11,
+      fontWeight: '700',
+      color: COLORS.accent,
+      backgroundColor: COLORS.infoBg,
+      borderWidth: 1,
+      borderColor: COLORS.accent,
+      paddingHorizontal: 5,
+      paddingVertical: 2,
+    },
+    dragGhostSummary: {
+      flex: 1,
+      fontSize: 12.5,
+      color: COLORS.text,
+      fontWeight: '600',
+    },
+    dragGhostTarget: {
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      backgroundColor: COLORS.bgSubtle,
+      paddingHorizontal: 6,
+      paddingVertical: 3,
+    },
+    dragGhostTargetMoved: {
+      borderColor: COLORS.accent,
+      backgroundColor: COLORS.accent,
+    },
+    dragGhostTargetText: {
+      fontSize: 11,
+      color: COLORS.textLight,
+      fontWeight: '600',
+    },
+    dragGhostTargetTextMoved: {
+      color: '#fff',
+      fontWeight: '700',
+    },
+    dropLineAbs: {
+      position: 'absolute',
+      top: 0,
+      left: SPACING.sm,
+      right: SPACING.sm + 16,
+      flexDirection: 'row',
+      alignItems: 'center',
+      zIndex: 90,
+    },
+    dropLineCap: {
+      width: 7,
+      height: 7,
+      backgroundColor: COLORS.accent,
+    },
+    dropLineBar: {
+      flex: 1,
+      height: 3,
+      backgroundColor: COLORS.accent,
+    },
     edgeAutoBar: {
       position: 'absolute',
       left: 0,
@@ -2233,17 +2714,10 @@ const createStyles = (COLORS: Palette) =>
       backgroundColor: COLORS.bg,
       padding: SPACING.sm,
     },
-    blockCardDragging: {
-      zIndex: 99,
-      elevation: 6,
+    blockCardPlaceholder: {
+      opacity: 0.32,
       borderColor: COLORS.accent,
-      borderWidth: 2,
-      opacity: 0.96,
-    },
-    dropIndicator: {
-      height: 3,
-      backgroundColor: COLORS.accent,
-      marginVertical: 2,
+      borderStyle: 'dashed',
     },
     cardHeading: {
       borderLeftWidth: 4,
@@ -2288,10 +2762,14 @@ const createStyles = (COLORS: Palette) =>
       gap: 6,
     },
     dragHandle: {
-      paddingHorizontal: 7,
-      paddingVertical: 2,
+      minWidth: 34,
+      minHeight: 26,
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+      alignItems: 'center',
+      justifyContent: 'center',
       borderWidth: 1,
-      borderColor: COLORS.border,
+      borderColor: COLORS.borderDark,
       backgroundColor: COLORS.bgSubtle,
     },
     dragHandleActive: {

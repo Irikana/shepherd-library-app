@@ -3,10 +3,10 @@
 // - 焦点避让软键盘（clicked line / cursor 自动滚至屏幕焦点区）
 // - 集成 Undo / Redo（撤销与撤销撤销）
 // - 支持与 ReadOnlyText 双向同步滚动偏移（锁定滑动后解锁无缝跟进）
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { ReadOnlyText } from './ReadOnlyText';
-import { FastScrollSlider } from './FastScrollSlider';
+import { FastScrollSlider, type FastScrollSliderHandle } from './FastScrollSlider';
 import { FONT, SPACING, useTheme, type Palette } from '../theme';
 import {
   createHistoryState,
@@ -43,16 +43,15 @@ export function CodeEditor({
   onScroll,
 }: CodeEditorProps) {
   const { colors } = useTheme();
-  const s = createStyles(colors);
+  const s = useMemo(() => createStyles(colors), [colors]);
   const scrollRef = useRef<ScrollView>(null);
+  const sliderRef = useRef<FastScrollSliderHandle>(null);
   const inputRef = useRef<TextInput>(null);
-  const localScrollRef = useRef(0);
+  const localScrollRef = useRef(scrollPosition ?? 0);
+  const viewportHRef = useRef(0);
+  const contentHRef = useRef(0);
   const restoredRef = useRef(false);
   const [keepKeyboard, setKeepKeyboard] = useState(true);
-  const [viewportH, setViewportH] = useState(0);
-  const [contentH, setContentH] = useState(0);
-  const [scrollYState, setScrollYState] = useState(scrollPosition ?? 0);
-  const [sliderDragging, setSliderDragging] = useState(false);
   const kbFocus = useKeyboardFocusController(scrollRef, localScrollRef);
 
   const historyRef = useRef<EditorHistoryState>(createHistoryState({ value }));
@@ -87,13 +86,13 @@ export function CodeEditor({
       restoredRef.current = true;
       requestAnimationFrame(() => {
         scrollRef.current?.scrollTo({ y: currentPos, animated: false });
+        sliderRef.current?.syncScroll(currentPos);
       });
     }
   };
 
-  const handleScroll = (y: number) => {
+  const handleScrollCommit = (y: number) => {
     localScrollRef.current = y;
-    setScrollYState(y);
     onScroll?.(y);
   };
 
@@ -134,7 +133,7 @@ export function CodeEditor({
         mono={mono}
         hint="已锁定：可上下滑动浏览，不能编辑（解锁后恢复编辑）"
         scrollPosition={currentPos}
-        onScroll={handleScroll}
+        onScroll={handleScrollCommit}
       />
     );
   }
@@ -184,21 +183,28 @@ export function CodeEditor({
           ref={scrollRef}
           style={s.scrollArea}
           contentContainerStyle={[s.scrollContent, { paddingBottom: bottomPad }]}
-          scrollEnabled={!sliderDragging}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="always"
           keyboardDismissMode={keepKeyboard ? 'none' : 'on-drag'}
           onLayout={(e) => {
-            setViewportH(e.nativeEvent.layout.height);
+            viewportHRef.current = e.nativeEvent.layout.height;
+            sliderRef.current?.setMetrics(viewportHRef.current, contentHRef.current);
             restoreScroll();
           }}
           onContentSizeChange={(_w, h) => {
-            setContentH(h);
+            contentHRef.current = h;
+            sliderRef.current?.setMetrics(viewportHRef.current, contentHRef.current);
             restoreScroll();
           }}
           onScrollBeginDrag={kbFocus.markManualScroll}
           scrollEventThrottle={16}
-          onScroll={(e) => handleScroll(e.nativeEvent.contentOffset.y)}
+          onScroll={(e) => {
+            const y = e.nativeEvent.contentOffset.y;
+            localScrollRef.current = y;
+            sliderRef.current?.syncScroll(y);
+          }}
+          onScrollEndDrag={() => handleScrollCommit(localScrollRef.current)}
+          onMomentumScrollEnd={() => handleScrollCommit(localScrollRef.current)}
         >
           <TextInput
             ref={inputRef}
@@ -232,18 +238,13 @@ export function CodeEditor({
           />
         </ScrollView>
         <FastScrollSlider
+          ref={sliderRef}
           scrollRef={scrollRef}
-          viewportHeight={viewportH}
-          contentHeight={contentH}
-          scrollY={scrollYState}
-          onScrollTo={(y) => {
-            kbFocus.markManualScroll();
-            handleScroll(y);
+          onDragStart={kbFocus.markManualScroll}
+          onScrollRefUpdate={(y) => {
+            localScrollRef.current = y;
           }}
-          onDragStateChange={(d) => {
-            if (d) kbFocus.markManualScroll();
-            setSliderDragging(d);
-          }}
+          onScrollEnd={handleScrollCommit}
         />
       </View>
     </View>
