@@ -120,9 +120,10 @@ export function renderMarkdownBody(
   markdown: string,
   footnotes: string[] = [],
 ): RenderedMarkdownResult {
-  // 1) 规范化自定义视觉框 div / details 容器空行（含单行 div），确保内部 Markdown 与公式可正常解析
+  // 1) 清除块编辑器内部注释标记（相邻正文块边界与块级录音时长），再规范化自定义视觉框 div / details 空行
   const normalized = (markdown || '')
     .replace(/\r\n/g, '\n')
+    .replace(/^[ \t]*<!--\s*sl-(?:block|rec:\d+)\s*-->[ \t]*$/gim, '')
     .replace(
       /(<div\s+class="[^"]*">)([^\n]+)(<\/div>)/gi,
       (full, open: string, inner: string, close: string) => {

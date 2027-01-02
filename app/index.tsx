@@ -1,7 +1,6 @@
-// 首页：功能入口卡片 + 版本号 + 速率限制
+// 首页：精简分组功能区（创作与发布 / 仓库与素材 / 版本与设置）+ 版本号 + 速率限制
 import React, { useEffect, useMemo } from 'react';
-import { Alert, Animated, Easing, Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Platform } from 'react-native';
+import { Alert, Animated, Easing, Image, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { ViewStyle } from 'react-native';
 import { useRouter } from 'expo-router';
 import Constants from 'expo-constants';
@@ -12,34 +11,16 @@ import { usePrelaunchStore } from '../src/store/prelaunch-store';
 import { rateLimit } from '../src/lib/rate-limit';
 import { SPACING, useTheme, type Palette } from '../src/theme';
 import { PressFX } from '../src/components/PressFX';
-import type { EntryType } from '../src/types';
 import LogoImage from '../src/assets/shephrdsLibraryWrite.png';
 
 const APP_VERSION = Constants.expoConfig?.version ?? '0.0.0';
 
-/** 入场动画：仅前 8 个条目参与，fade in + 12px 上移，每项错峰 40ms，单段时长 240ms */
-const ENTER_MAX = 9;
-const ENTER_STAGGER_MS = 40;
-const ENTER_DURATION_MS = 240;
-const ENTER_TRANSLATE_Y = 12;
-/** 超过入场动画条目上限后复用：进度恒为 1，保持渲染路径一致 */
-const ENTER_DONE = new Animated.Value(1);
+const ENTER_MAX = 4;
+const ENTER_STAGGER_MS = 45;
+const ENTER_DURATION_MS = 220;
+const ENTER_TRANSLATE_Y = 10;
 
-interface FeatureItem {
-  title: string;
-  desc: string;
-  href?: string;
-  enabled: boolean;
-  badge?: string;
-  entryType?: EntryType;
-}
-
-/** 平台感知的确认对话框 */
-function confirmDialog(
-  title: string,
-  message: string,
-  onConfirm: () => void,
-): void {
+function confirmDialog(title: string, message: string, onConfirm: () => void): void {
   if (Platform.OS === 'web') {
     if (window.confirm(`${title}\n\n${message}`)) {
       onConfirm();
@@ -56,7 +37,7 @@ export default function HomeScreen() {
   const router = useRouter();
   const { login, logout } = useAuthStore();
   const { isDark, colors } = useTheme();
-  const s = createStyles(colors);
+  const s = useMemo(() => createStyles(colors), [colors]);
 
   const draftCount = useDraftsStore((st) => st.drafts.length);
   const prelaunchCount = usePrelaunchStore((st) => st.remoteItems.length);
@@ -72,15 +53,14 @@ export default function HomeScreen() {
         duration: ENTER_DURATION_MS,
         delay: i * ENTER_STAGGER_MS,
         easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
+        useNativeDriver: Platform.OS !== 'web',
       }),
     );
     Animated.parallel(anims).start();
   }, [enterValues]);
 
-  /** 第 i 项的入场样式：opacity 0->1，translateY 12->0 */
   const enterStyle = (i: number): Animated.WithAnimatedValue<ViewStyle> => {
-    const v = i < ENTER_MAX ? enterValues[i] : ENTER_DONE;
+    const v = enterValues[Math.min(i, ENTER_MAX - 1)];
     return {
       opacity: v,
       transform: [
@@ -94,72 +74,15 @@ export default function HomeScreen() {
     };
   };
 
-  const FEATURES: FeatureItem[] = [
-    {
-      title: '撰写文章',
-      desc: '双标题 + Markdown 编辑器，生成合规 HTML 后分类上传；支持在新闻板块展示（含海报）',
-      href: '/compose/article',
-      enabled: true,
-      entryType: 'article',
-    },
-    {
-      title: '撰写知识词条',
-      desc: '为知识馆（现象 / 可回忆 / 可追溯）创建词条页，正文按 概述 / 详细说明 / 历史 分节，发布后自动同步分类页词条列表',
-      href: '/compose/article',
-      enabled: true,
-      entryType: 'knowledge',
-    },
-    {
-      title: '模板管理',
-      desc: '正文习惯格式与自定义模板管理，支持增删改查及一键插入编辑器',
-      href: '/templates',
-      enabled: true,
-    },
-    {
-      title: '草稿箱',
-      desc: '自动保存的未完成文章，可恢复继续编辑',
-      href: '/drafts',
-      enabled: true,
-      badge: draftCount > 0 ? `${draftCount} 篇` : undefined,
-    },
-    {
-      title: '预上线管理',
-      desc: '管理静默预上传的长篇文章：预览阅读、继续撰写、确认正式上线，支持一键撤回预上线或退回草稿箱',
-      href: '/prelaunch',
-      enabled: true,
-      badge: prelaunchCount > 0 ? `${prelaunchCount} 篇` : undefined,
-    },
-    {
-      title: '内容编辑',
-      desc: '浏览仓库文件树，编辑已有文章/新闻——元数据表单 + Markdown 正文 + 源码 + 网站样式预览四种方式；文章可在编辑处直接展示或撤下新闻板块（含海报），锁定后仍可滑动浏览',
-      href: '/browser',
-      enabled: true,
-    },
-    {
-      title: '图片上传',
-      desc: '从相册选图，原图上传到 image/ 等图片目录',
-      href: '/upload',
-      enabled: true,
-    },
-    {
-      title: '日志/版本',
-      desc: '检查更新、下载最新 APK、访问 SlyWrite 网站',
-      href: '/updates',
-      enabled: true,
-    },
-    {
-      title: '全部更新日志',
-      desc: '最新版本在前的完整迭代记录，顶部可滑动时间条与日志卡片联动',
-      href: '/changelog',
-      enabled: true,
-    },
-    {
-      title: '设置',
-      desc: '主题（浅色 / 深色 / 跟随系统 / 暖米 / 雾蓝 / 森绿 / 日暮 / 海洋 / 薰衣草 / 咖啡 / 薄荷）、站点配置与个性化',
-      href: '/settings',
-      enabled: true,
-    },
-  ];
+  const openNewArticle = () => {
+    useComposeStore.getState().startNewArticle();
+    router.push('/compose/article');
+  };
+
+  const openNewKnowledge = () => {
+    useComposeStore.getState().startNewKnowledge();
+    router.push('/compose/article');
+  };
 
   const handleLogout = () => {
     confirmDialog('退出登录', '确定要退出吗？Token 将从本机清除。', () => logout());
@@ -167,7 +90,7 @@ export default function HomeScreen() {
 
   return (
     <ScrollView style={s.container} contentContainerStyle={s.content}>
-      {/* 品牌区 */}
+      {/* 品牌与账号概览 */}
       <View style={s.brand}>
         <Image
           source={LogoImage}
@@ -183,21 +106,9 @@ export default function HomeScreen() {
           >
             SlyWrite
           </Text>
-          <Text style={s.brandSub}>牧羊人图书馆 · 写作管理</Text>
-        </View>
-        <View style={s.brandRight}>
-          <View style={s.appVersionBox}>
-            <Text style={s.appVersionLabel}>软件版本</Text>
-            <Text style={s.appVersionValue}>v{APP_VERSION}</Text>
-          </View>
-        </View>
-      </View>
-
-      {/* 状态条 */}
-      <View style={s.statusBar}>
-        <View style={{ flex: 1 }}>
-          <Text style={s.statusLabel}>已登录</Text>
-          <Text style={s.statusValue}>{login}</Text>
+          <Text style={s.brandSub}>
+            牧羊人图书馆 · {login || '已登录'} · v{APP_VERSION}
+          </Text>
         </View>
       </View>
 
@@ -211,48 +122,94 @@ export default function HomeScreen() {
         </View>
       )}
 
-      {/* 功能入口：前 8 项错峰入场；主要撰写入口使用 PressFX 按压反馈，其余保持 Pressable */}
-      <Text style={s.sectionTitle}>功能</Text>
-      {FEATURES.map((f, i) => {
-        const cardStyle = [s.card, !f.enabled && s.cardDisabled];
-        const handlePress = () => {
-          if (!f.enabled || !f.href) return;
-          // 入口动作 = 新建：先起对应类型的新会话（清表单 + 新 draftId），再进统一撰写页。
-          // 「继续编辑」只从草稿箱进入（草稿箱条目会 loadDraft 带上草稿 id）
-          if (f.entryType === 'knowledge') useComposeStore.getState().startNewKnowledge();
-          else if (f.entryType === 'article') useComposeStore.getState().startNewArticle();
-          router.push(f.href);
-        };
-        const cardBody = (
-          <>
-            <View style={s.cardHeader}>
-              <Text style={[s.cardTitle, !f.enabled && s.textDisabled]}>{f.title}</Text>
-              {f.badge && <Text style={s.badge}>{f.badge}</Text>}
+      {/* 板块一：创作与发布（撰写文章 / 知识词条 / 草稿箱 / 预上线） */}
+      <Animated.View style={[s.groupCard, enterStyle(0)]}>
+        <Text style={s.groupTitle}>创作与发布</Text>
+        <View style={s.gridRow}>
+          <PressFX style={[s.primaryTile, s.tileHalf]} onPress={openNewArticle}>
+            <Text style={s.primaryTileTitle}>撰写文章</Text>
+            <Text style={s.primaryTileDesc}>文章 / 新闻与海报 / 离线语音</Text>
+          </PressFX>
+          <PressFX style={[s.primaryTile, s.tileHalf]} onPress={openNewKnowledge}>
+            <Text style={s.primaryTileTitle}>撰写知识词条</Text>
+            <Text style={s.primaryTileDesc}>现象 / 可回忆 / 可追溯分节</Text>
+          </PressFX>
+        </View>
+        <View style={[s.gridRow, s.rowGap]}>
+          <Pressable style={[s.subTile, s.tileHalf]} onPress={() => router.push('/drafts')}>
+            <View style={s.tileHead}>
+              <Text style={s.subTileTitle}>草稿箱</Text>
+              {draftCount > 0 && <Text style={s.badge}>{draftCount} 篇</Text>}
             </View>
-            <Text style={s.cardDesc}>{f.desc}</Text>
-          </>
-        );
-        return (
-          <Animated.View key={f.title} style={enterStyle(i)}>
-            {f.entryType ? (
-              <PressFX style={cardStyle} onPress={handlePress}>
-                {cardBody}
-              </PressFX>
-            ) : (
-              <Pressable style={cardStyle} onPress={handlePress}>
-                {cardBody}
-              </Pressable>
-            )}
-          </Animated.View>
-        );
-      })}
+            <Text style={s.subTileDesc}>恢复未完成的本地草稿</Text>
+          </Pressable>
+          <Pressable style={[s.subTile, s.tileHalf]} onPress={() => router.push('/prelaunch')}>
+            <View style={s.tileHead}>
+              <Text style={s.subTileTitle}>预上线管理</Text>
+              {prelaunchCount > 0 && <Text style={s.badge}>{prelaunchCount} 篇</Text>}
+            </View>
+            <Text style={s.subTileDesc}>继续撰写、转正发布或撤回</Text>
+          </Pressable>
+        </View>
+      </Animated.View>
 
-      {/* 操作 */}
-      <View style={s.actions}>
+      {/* 板块二：仓库与素材（内容编辑 / 图片上传 / 模板管理） */}
+      <Animated.View style={[s.groupCard, enterStyle(1)]}>
+        <Text style={s.groupTitle}>仓库与素材</Text>
+        <Pressable style={s.wideTile} onPress={() => router.push('/browser')}>
+          <Text style={s.subTileTitle}>内容编辑</Text>
+          <Text style={s.subTileDesc}>
+            浏览仓库文件树，在线编辑已有文章、知识词条与站点页面（表单 / Markdown / 源码 / 预览）
+          </Text>
+        </Pressable>
+        <View style={[s.gridRow, s.rowGap]}>
+          <Pressable style={[s.subTile, s.tileHalf]} onPress={() => router.push('/upload')}>
+            <Text style={s.subTileTitle}>图片上传</Text>
+            <Text style={s.subTileDesc}>原图上传至站点图片目录</Text>
+          </Pressable>
+          <Pressable style={[s.subTile, s.tileHalf]} onPress={() => router.push('/templates')}>
+            <Text style={s.subTileTitle}>模板管理</Text>
+            <Text style={s.subTileDesc}>维护正文习惯格式与模板</Text>
+          </Pressable>
+        </View>
+      </Animated.View>
+
+      {/* 板块三：系统与更新（检查更新 / 更新日志 / 设置 / 离线语音模型） */}
+      <Animated.View style={[s.groupCard, enterStyle(2)]}>
+        <Text style={s.groupTitle}>系统与更新</Text>
+        <View style={s.gridRow}>
+          <Pressable style={[s.subTile, s.tileHalf]} onPress={() => router.push('/updates')}>
+            <Text style={s.subTileTitle}>更新与镜像</Text>
+            <Text style={s.subTileDesc}>检查新版、线路测速与下载</Text>
+          </Pressable>
+          <Pressable style={[s.subTile, s.tileHalf]} onPress={() => router.push('/changelog')}>
+            <Text style={s.subTileTitle}>更新日志</Text>
+            <Text style={s.subTileDesc}>查看各版本完整迭代记录</Text>
+          </Pressable>
+        </View>
+        <View style={[s.gridRow, s.rowGap]}>
+          <Pressable
+            style={[s.subTile, Platform.OS === 'android' ? s.tileHalf : s.tileFull]}
+            onPress={() => router.push('/settings')}
+          >
+            <Text style={s.subTileTitle}>设置与站点配置</Text>
+            <Text style={s.subTileDesc}>多主题、分类、标签与联系方式</Text>
+          </Pressable>
+          {Platform.OS === 'android' && (
+            <Pressable style={[s.subTile, s.tileHalf]} onPress={() => router.push('/asr-models')}>
+              <Text style={s.subTileTitle}>离线语音模型</Text>
+              <Text style={s.subTileDesc}>TinyASR / SenseVoice 下载管理</Text>
+            </Pressable>
+          )}
+        </View>
+      </Animated.View>
+
+      {/* 底部退出操作 */}
+      <Animated.View style={[s.actions, enterStyle(3)]}>
         <PressFX style={s.logoutBtn} onPress={handleLogout}>
           <Text style={s.logoutText}>退出登录</Text>
         </PressFX>
-      </View>
+      </Animated.View>
     </ScrollView>
   );
 }
@@ -260,7 +217,7 @@ export default function HomeScreen() {
 const createStyles = (COLORS: Palette) =>
   StyleSheet.create({
     container: { flex: 1, backgroundColor: COLORS.bgSubtle },
-    content: { padding: SPACING.md, paddingBottom: SPACING.xl },
+    content: { padding: SPACING.md, paddingBottom: SPACING.xl, maxWidth: 920, width: '100%', alignSelf: 'center' },
     brand: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -270,26 +227,11 @@ const createStyles = (COLORS: Palette) =>
       padding: SPACING.md,
       marginBottom: SPACING.md,
     },
-    logo: { width: 56, height: 56, marginRight: SPACING.sm },
+    logo: { width: 48, height: 48, marginRight: SPACING.sm + 2 },
     logoDark: { tintColor: '#ffffff' },
     logoLight: { tintColor: '#1a1a1a' },
-    brandName: { fontSize: 22, fontWeight: '700', color: COLORS.accent },
-    brandSub: { fontSize: 12, color: COLORS.textLight, marginTop: 2 },
-    brandRight: { flexDirection: 'row', alignItems: 'center', marginLeft: SPACING.sm },
-    appVersionBox: { alignItems: 'flex-end' },
-    appVersionLabel: { fontSize: 11, color: COLORS.textLight },
-    appVersionValue: { fontSize: 13, color: COLORS.textSecondary, fontWeight: '600', marginTop: 2 },
-    statusBar: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      backgroundColor: COLORS.bg,
-      borderWidth: 1,
-      borderColor: COLORS.border,
-      padding: SPACING.md,
-      marginBottom: SPACING.md,
-    },
-    statusLabel: { fontSize: 12, color: COLORS.textLight },
-    statusValue: { fontSize: 15, color: COLORS.accent, fontWeight: '600', marginTop: 2 },
+    brandName: { fontSize: 21, fontWeight: '700', color: COLORS.accent },
+    brandSub: { fontSize: 12, color: COLORS.textLight, marginTop: 3 },
     rateWarn: {
       backgroundColor: COLORS.dangerBg,
       borderLeftWidth: 4,
@@ -298,42 +240,73 @@ const createStyles = (COLORS: Palette) =>
       marginBottom: SPACING.md,
     },
     rateWarnText: { fontSize: 13, color: COLORS.danger },
-    sectionTitle: {
-      fontSize: 14,
-      fontWeight: '600',
-      color: COLORS.textSecondary,
-      marginBottom: SPACING.sm,
-    },
-    card: {
+    groupCard: {
       backgroundColor: COLORS.bg,
       borderWidth: 1,
       borderColor: COLORS.border,
       padding: SPACING.md,
-      marginBottom: SPACING.sm,
+      marginBottom: SPACING.md,
     },
-    cardDisabled: { opacity: 0.55 },
-    cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-    cardTitle: { fontSize: 16, fontWeight: '600', color: COLORS.text },
-    textDisabled: { color: COLORS.textLight },
-    cardDesc: { fontSize: 13, color: COLORS.textSecondary, marginTop: 4, lineHeight: 20 },
-    badge: {
-      fontSize: 11,
-      fontWeight: '600',
-      color: COLORS.textLight,
-      backgroundColor: COLORS.bgMuted,
+    groupTitle: {
+      fontSize: 12.5,
+      fontWeight: '700',
+      color: COLORS.textSecondary,
+      marginBottom: SPACING.sm,
+      letterSpacing: 0.4,
+    },
+    gridRow: {
+      flexDirection: 'row',
+      gap: SPACING.sm,
+    },
+    rowGap: { marginTop: SPACING.sm },
+    tileHalf: { flex: 1 },
+    tileFull: { flex: 1 },
+    primaryTile: {
+      borderWidth: 1,
+      borderColor: COLORS.accent,
+      backgroundColor: COLORS.infoBg,
+      padding: SPACING.sm + 4,
+    },
+    primaryTileTitle: { fontSize: 15, fontWeight: '700', color: COLORS.accent },
+    primaryTileDesc: { fontSize: 11.5, color: COLORS.textSecondary, marginTop: 4, lineHeight: 16 },
+    wideTile: {
       borderWidth: 1,
       borderColor: COLORS.border,
-      paddingHorizontal: 8,
-      paddingVertical: 2,
+      backgroundColor: COLORS.bgSubtle,
+      padding: SPACING.sm + 4,
     },
-    actions: { flexDirection: 'row', gap: SPACING.sm, marginTop: SPACING.lg },
-    btnDisabled: { opacity: 0.5 },
+    subTile: {
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      backgroundColor: COLORS.bgSubtle,
+      padding: SPACING.sm + 3,
+    },
+    tileHead: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 6,
+    },
+    subTileTitle: { fontSize: 14, fontWeight: '600', color: COLORS.text },
+    subTileDesc: { fontSize: 11.5, color: COLORS.textLight, marginTop: 4, lineHeight: 16 },
+    badge: {
+      fontSize: 10.5,
+      fontWeight: '700',
+      color: COLORS.accent,
+      backgroundColor: COLORS.bg,
+      borderWidth: 1,
+      borderColor: COLORS.accent,
+      paddingHorizontal: 6,
+      paddingVertical: 1,
+    },
+    actions: { flexDirection: 'row', justifyContent: 'flex-start', marginTop: SPACING.xs },
     logoutBtn: {
       borderWidth: 1,
       borderColor: COLORS.danger,
-      padding: SPACING.sm + 2,
-      alignItems: 'center',
+      paddingVertical: SPACING.sm + 1,
       paddingHorizontal: SPACING.lg,
+      alignItems: 'center',
+      backgroundColor: COLORS.bg,
     },
-    logoutText: { color: COLORS.danger, fontWeight: '600', fontSize: 14 },
+    logoutText: { color: COLORS.danger, fontWeight: '600', fontSize: 13.5 },
   });

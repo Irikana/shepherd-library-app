@@ -1,11 +1,9 @@
-name: Deploy SlyWrite Site
+name: Deploy SlyWrite Pages
 
-# SlyWrite 官网：把 site/ 目录发布到 gh-pages 分支（仓库 Settings → Pages 选择
-# "Deploy from a branch" → gh-pages / root 即可启用，地址 https://irikana.github.io/shepherd-library-app/）
-
+# 把 site/ 目录自动发布到 gh-pages 分支（对应 https://irikana.github.io/shepherd-library-app/）
 on:
   push:
-    branches: [main]
+    branches: [main, master]
     paths: ['site/**']
   workflow_dispatch:
 

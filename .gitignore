@@ -37,3 +37,8 @@ yarn-error.*
 # Downloaded / compiled ASR native binaries (built & cached in CI)
 /native/android/libs/
 /native/android/jniLibs/
+
+# Desktop Web export & Electron build artifacts
+/dist-web/
+/desktop-build/
+eb.log

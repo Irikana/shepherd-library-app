@@ -177,5 +177,6 @@ jobs:
             gh release create "${TAG}" \
               android/app/build/outputs/apk/release/app-release.apk \
               --title "SlyWrite ${TAG}" \
-              --notes "牧羊人图书馆写作管理 App 发布。更新说明见 ${NOTES}"
+              --notes "牧羊人图书馆写作管理 App（Android / Windows）发布。更新说明见 ${NOTES}" \
+              || gh release upload "${TAG}" android/app/build/outputs/apk/release/app-release.apk --clobber
           fi

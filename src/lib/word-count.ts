@@ -24,6 +24,9 @@ function stripSyntaxAndCount(raw: string): number {
   if (!raw) return 0;
   let s = raw.replace(/\r\n/g, '\n');
 
+  // 0. 移除 HTML 注释（如块编辑器边界 <!-- sl-block -->、录音时长 <!-- sl-rec:N -->）
+  s = s.replace(/<!--[\s\S]*?-->/g, '');
+
   // 1. 移除脚注引用标记 [^n]
   s = s.replace(/\[\^\d+\]/g, '');
 

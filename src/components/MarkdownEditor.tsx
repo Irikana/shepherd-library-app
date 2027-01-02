@@ -29,6 +29,7 @@ import { InlineFootnoteText } from './InlineFootnoteText';
 import { MathBlockCard } from './MathBlockCard';
 import { FastScrollSlider, type FastScrollSliderHandle } from './FastScrollSlider';
 import { VoiceInputModal } from './VoiceInputModal';
+import { formatDurationClock } from '../lib/asr-models';
 import { useTemplatesStore } from '../store/templates-store';
 import { SITE_BASE_URL } from '../lib/config';
 import { countAuthorWords } from '../lib/word-count';
@@ -54,6 +55,7 @@ import {
   serializeBlocksToMarkdown,
   splitTextBlockAtOffset,
   splitTextBlockByParagraphs,
+  sumBlocksRecordingSeconds,
   type BlockType,
   type EditorBlock,
   type HeadingLevel,
@@ -544,7 +546,7 @@ export function MarkdownEditor({
   currentDir,
   scrollPosition,
   onScroll,
-  onRecordingDuration,
+  onRecordingDurationChange,
 }: {
   value: string;
   onChangeText: (text: string) => void;
@@ -555,7 +557,11 @@ export function MarkdownEditor({
   currentDir?: string;
   scrollPosition?: number;
   onScroll?: (y: number) => void;
-  onRecordingDuration?: (duration: string) => void;
+  onRecordingDurationChange?: (info: {
+    prevBlockTotal: number;
+    nextBlockTotal: number;
+    deltaSec: number;
+  }) => void;
 }) {
   const router = useRouter();
   const isKnowledge = entryType === 'knowledge';
@@ -856,8 +862,17 @@ export function MarkdownEditor({
     histKind: HistoryEditKind = 'discrete',
     targetKey?: string,
   ) => {
+    const prevRecTotal = sumBlocksRecordingSeconds(blocks);
     const safe = next.length ? next : [{ id: nextBlockId(), type: 'text' as BlockType, content: '' }];
+    const nextRecTotal = sumBlocksRecordingSeconds(safe);
     const md = serializeBlocksToMarkdown(safe);
+    if (prevRecTotal !== nextRecTotal && onRecordingDurationChange) {
+      onRecordingDurationChange({
+        prevBlockTotal: prevRecTotal,
+        nextBlockTotal: nextRecTotal,
+        deltaSec: nextRecTotal - prevRecTotal,
+      });
+    }
     if (renumberFootnotes && onChangeFootnotes && /\[\^\d+\]/.test(md)) {
       const normalized = normalizeFootnoteOrder(md, footnotes);
       const parsed = parseBlocksFromMarkdown(normalized.bodyMarkdown);
@@ -1246,14 +1261,15 @@ export function MarkdownEditor({
     });
   };
 
-  /** 插入离线语音识别文本：支持插入当前块或按段落拆成多个正文块，并可选回填录音时长 */
-  const handleVoiceInsert = (text: string, splitParagraphs: boolean, recordingDuration?: string) => {
+  /** 插入离线语音识别文本：支持插入当前块或按段落拆成多个正文块，并记录块级录音时长自动相加 */
+  const handleVoiceInsert = (text: string, splitParagraphs: boolean, recordingDurationSec?: number) => {
     const clean = text.replace(/\r\n/g, '\n').trim();
     if (!clean) return;
-    if (recordingDuration && onRecordingDuration) {
-      onRecordingDuration(recordingDuration);
-    }
+    const addSec = recordingDurationSec && recordingDurationSec > 0 ? Math.round(recordingDurationSec) : 0;
     if (mode === 'raw') {
+      if (addSec > 0 && onRecordingDurationChange) {
+        onRecordingDurationChange({ prevBlockTotal: 0, nextBlockTotal: 0, deltaSec: addSec });
+      }
       const { start, end } = selectionRef.current;
       const before = value.slice(0, start);
       const after = value.slice(end);
@@ -1264,10 +1280,31 @@ export function MarkdownEditor({
       return;
     }
     if (!splitParagraphs) {
-      applyTextToActiveBlock((b, st, en) => {
-        const before = b.slice(0, st);
-        const after = b.slice(en);
-        return { text: before + clean + after, cursor: st + clean.length };
+      let target = blocks.find(
+        (b) =>
+          b.id === activeBlockIdRef.current &&
+          (b.type === 'text' || b.type === 'blue-box' || b.type === 'quote-box' || b.type === 'red-box' || b.type === 'callout'),
+      );
+      if (!target) target = blocks.find((b) => b.type === 'text');
+      if (!target) {
+        const created: EditorBlock = {
+          id: nextBlockId(),
+          type: 'text',
+          content: clean,
+          recordingSec: addSec > 0 ? addSec : undefined,
+        };
+        activeBlockIdRef.current = created.id;
+        blockSelRef.current[created.id] = { start: clean.length, end: clean.length };
+        commitBlocks([...blocks, created], false, 'discrete');
+        return;
+      }
+      const sel = blockSelRef.current[target.id] ?? { start: target.content.length, end: target.content.length };
+      const nextContent = target.content.slice(0, sel.start) + clean + target.content.slice(sel.end);
+      const nextRec = (target.recordingSec ?? 0) + addSec;
+      blockSelRef.current[target.id] = { start: sel.start + clean.length, end: sel.start + clean.length };
+      updateBlock(target.id, {
+        content: nextContent,
+        recordingSec: nextRec > 0 ? nextRec : target.recordingSec,
       });
       return;
     }
@@ -1276,14 +1313,17 @@ export function MarkdownEditor({
       .map((p) => p.trim())
       .filter(Boolean);
     if (paras.length === 0) return;
-    const newBlocks: EditorBlock[] = paras.map((p) => ({
+    const newBlocks: EditorBlock[] = paras.map((p, idx) => ({
       id: nextBlockId(),
       type: 'text',
       content: p,
+      recordingSec: idx === 0 && addSec > 0 ? addSec : undefined,
     }));
     const idx = blocks.findIndex((b) => b.id === activeBlockIdRef.current);
-    // 如果当前唯一块是空正文块，直接替换掉避免头部留下多余空块
+    // 如果当前唯一块是空正文块，直接替换掉避免头部留下多余空块（保留其已有录音时长并累加）
     if (blocks.length === 1 && blocks[0].type === 'text' && !blocks[0].content.trim()) {
+      const inherited = (blocks[0].recordingSec ?? 0) + addSec;
+      if (inherited > 0) newBlocks[0] = { ...newBlocks[0], recordingSec: inherited };
       activeBlockIdRef.current = newBlocks[newBlocks.length - 1].id;
       commitBlocks(newBlocks, false, 'discrete');
       return;
@@ -1502,15 +1542,17 @@ export function MarkdownEditor({
             </Pressable>
           )}
 
-          <Pressable
-            style={[s.toolBtn, s.toolBtnTemplates]}
-            onPress={() => {
-              Keyboard.dismiss();
-              setVoiceModalVisible(true);
-            }}
-          >
-            <Text style={[s.toolText, s.toolTextAccent]}>◎ 语音</Text>
-          </Pressable>
+          {Platform.OS === 'android' && (
+            <Pressable
+              style={[s.toolBtn, s.toolBtnTemplates]}
+              onPress={() => {
+                Keyboard.dismiss();
+                setVoiceModalVisible(true);
+              }}
+            >
+              <Text style={[s.toolText, s.toolTextAccent]}>◎ 语音</Text>
+            </Pressable>
+          )}
 
           <Pressable
             style={[s.toolBtn, s.toolBtnTemplates]}
@@ -1858,6 +1900,17 @@ export function MarkdownEditor({
                                       ? '※ 提示条'
                                       : meta.badge}
                                 </Text>
+                                {blk.recordingSec && blk.recordingSec > 0 ? (
+                                  <Pressable
+                                    style={s.recBadge}
+                                    onPress={() => updateBlock(blk.id, { recordingSec: undefined })}
+                                    accessibilityLabel="清除该块录音时长"
+                                  >
+                                    <Text style={s.recBadgeText}>
+                                      录 {formatDurationClock(blk.recordingSec)} ×
+                                    </Text>
+                                  </Pressable>
+                                ) : null}
                               </View>
 
                             <View style={s.blockActions}>
@@ -2438,7 +2491,7 @@ export function MarkdownEditor({
         visible={voiceModalVisible}
         onClose={() => setVoiceModalVisible(false)}
         onInsertResult={handleVoiceInsert}
-        canFillRecordingDuration={!isKnowledge && Boolean(onRecordingDuration)}
+        canFillRecordingDuration={!isKnowledge && Boolean(onRecordingDurationChange)}
         onOpenModelManager={() => router.push('/asr-models')}
       />
     </View>
@@ -2861,6 +2914,18 @@ const createStyles = (COLORS: Palette) =>
       fontWeight: '700',
       color: COLORS.textLight,
       letterSpacing: 0.4,
+    },
+    recBadge: {
+      borderWidth: 1,
+      borderColor: COLORS.accent,
+      backgroundColor: COLORS.infoBg,
+      paddingHorizontal: 5,
+      paddingVertical: 1,
+    },
+    recBadgeText: {
+      fontSize: 10,
+      fontWeight: '600',
+      color: COLORS.accent,
     },
     blockActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 4, justifyContent: 'flex-end' },
     blkBtn: {

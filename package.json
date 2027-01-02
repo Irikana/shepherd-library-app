@@ -1,26 +1,29 @@
 {
   "name": "shepherd-library-app",
-  "version": "0.0.30",
+  "version": "0.0.31",
   "main": "expo-router/entry",
   "scripts": {
     "start": "expo start",
     "android": "expo run:android",
     "ios": "expo run:ios",
     "web": "expo start --web",
+    "build:web": "expo export --platform web --output-dir dist-web && node scripts/strip-hydration.js dist-web",
+    "desktop": "npm run build:web && electron desktop",
+    "build:desktop": "npm run build:web && electron-builder --win nsis --x64",
     "build:apk": "eas build -p android --profile preview",
     "typecheck": "tsc --noEmit",
     "postinstall": "node scripts/patch-android.js"
   },
   "dependencies": {
     "@expo/metro-runtime": "~4.0.1",
-    "@react-native-async-storage/async-storage": "^2.1.2",
+    "@react-native-async-storage/async-storage": "~2.1.2",
     "@react-navigation/native": "^7.0.14",
     "expo": "~52.0.0",
     "expo-asset": "~11.0.5",
     "expo-constants": "~17.0.3",
     "expo-file-system": "~18.0.12",
     "expo-font": "~13.0.4",
-    "expo-image-picker": "^16.0.6",
+    "expo-image-picker": "~16.0.6",
     "expo-intent-launcher": "~12.0.2",
     "expo-linking": "~7.0.3",
     "expo-router": "~4.0.17",
@@ -28,6 +31,7 @@
     "expo-status-bar": "~2.0.1",
     "marked": "^15.0.6",
     "react": "18.3.1",
+    "react-dom": "18.3.1",
     "react-native": "0.76.9",
     "react-native-safe-area-context": "4.12.0",
     "react-native-screens": "~4.4.0",
@@ -40,7 +44,11 @@
     "@babel/core": "^7.25.2",
     "@types/react": "~18.3.12",
     "@types/turndown": "^5.0.6",
+    "electron": "^44.3.0",
+    "electron-builder": "^26.15.3",
     "typescript": "^5.3.3"
   },
+  "description": "SlyWrite - Shepherd's Library writing & publishing studio (Android / Windows)",
+  "author": "Shepherd's Library",
   "private": true
 }

@@ -1,6 +1,7 @@
 // 独立数学公式块（$$ ... $$）：快捷矩阵/分段/对齐模板 + 可展开的实时 MathJax 渲染预览
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -158,12 +159,21 @@ export function MathBlockCard({
 
       {showPreview && (
         <View style={s.previewBox}>
-          <WebView
-            originWhitelist={['*']}
-            source={{ html: previewHtml }}
-            style={s.previewWeb}
-            scrollEnabled
-          />
+          {Platform.OS === 'web' ? (
+            React.createElement('iframe', {
+              title: 'MathJax Preview',
+              srcDoc: previewHtml,
+              sandbox: 'allow-scripts',
+              style: { width: '100%', height: '100%', border: 'none', backgroundColor: 'transparent' },
+            })
+          ) : (
+            <WebView
+              originWhitelist={['*']}
+              source={{ html: previewHtml }}
+              style={s.previewWeb}
+              scrollEnabled
+            />
+          )}
         </View>
       )}
     </View>

@@ -30,8 +30,8 @@ type VoiceTab = 'dictation' | 'file';
 export interface VoiceInputModalProps {
   visible: boolean;
   onClose: () => void;
-  /** 插入识别结果：splitParagraphs=true 时按空行拆成多个正文块；recordingDuration 为可选的 MM:SS 时长 */
-  onInsertResult: (text: string, splitParagraphs: boolean, recordingDuration?: string) => void;
+  /** 插入识别结果：splitParagraphs=true 时按空行拆成多个正文块；recordingDurationSec 为可选的本次录音秒数 */
+  onInsertResult: (text: string, splitParagraphs: boolean, recordingDurationSec?: number) => void;
   /** 是否允许同步填入文章的「录音时长」字段（文章支持，知识词条无此字段） */
   canFillRecordingDuration?: boolean;
   /** 跳转到离线语音模型管理页 */
@@ -384,11 +384,11 @@ export function VoiceInputModal({
       Alert.alert('暂无可插入内容', '请先录音或转写音频，确认下方文字后再插入。');
       return;
     }
-    const durStr =
+    const durSec =
       canFillRecordingDuration && wantDuration && durationSec >= 1
-        ? formatDurationClock(durationSec)
+        ? Math.round(durationSec)
         : undefined;
-    onInsertResult(clean, splitParagraphs, durStr);
+    onInsertResult(clean, splitParagraphs, durSec);
     onClose();
   };
 
@@ -602,7 +602,7 @@ export function VoiceInputModal({
                       {canFillRecordingDuration && liveDurationSec >= 3 && (
                         <View style={s.switchRow}>
                           <Text style={s.switchLabel}>
-                            同步填入录音时长（{formatDurationClock(liveDurationSec)}）
+                            累加至录音时长（+{formatDurationClock(liveDurationSec)}）
                           </Text>
                           <Switch
                             value={syncDuration}
@@ -774,7 +774,7 @@ export function VoiceInputModal({
                       {canFillRecordingDuration && fileDurationSec >= 1 && (
                         <View style={s.switchRow}>
                           <Text style={s.switchLabel}>
-                            同步填入录音时长（{formatDurationClock(fileDurationSec)}）
+                            累加至录音时长（+{formatDurationClock(fileDurationSec)}）
                           </Text>
                           <Switch
                             value={syncDuration}

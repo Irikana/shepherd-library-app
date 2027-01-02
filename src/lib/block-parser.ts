@@ -28,6 +28,19 @@ export interface EditorBlock {
   level?: HeadingLevel;
   /** 图片宽度样式（如 '100%'、'50%'、'320px'，空表示默认原图自适应） */
   width?: string;
+  /** 该块关联的录音时长（秒），用于块级录音时长识别与自动累加 */
+  recordingSec?: number;
+}
+
+/** 汇总所有块携带的录音时长（秒） */
+export function sumBlocksRecordingSeconds(blocks: EditorBlock[]): number {
+  let sum = 0;
+  for (const b of blocks) {
+    if (b.recordingSec && b.recordingSec > 0) {
+      sum += Math.round(b.recordingSec);
+    }
+  }
+  return sum;
 }
 
 let seq = 0;
@@ -63,11 +76,20 @@ export function parseBlocksFromMarkdown(md: string): EditorBlock[] {
   const lines = src.split('\n');
   const blocks: EditorBlock[] = [];
   let textBuf: string[] = [];
+  let pendingRecSec: number | undefined;
+
+  const pushBlock = (blk: EditorBlock) => {
+    if (pendingRecSec && pendingRecSec > 0) {
+      blk.recordingSec = pendingRecSec;
+      pendingRecSec = undefined;
+    }
+    blocks.push(blk);
+  };
 
   const flushText = () => {
     const joined = textBuf.join('\n').replace(/^\n+|\n+$/g, '');
     if (joined.length > 0) {
-      blocks.push({ id: nextBlockId(), type: 'text', content: joined });
+      pushBlock({ id: nextBlockId(), type: 'text', content: joined });
     }
     textBuf = [];
   };
@@ -77,6 +99,23 @@ export function parseBlocksFromMarkdown(md: string): EditorBlock[] {
     const line = lines[i];
     const trimmed = line.trim();
 
+    // 0. 显式正文块分隔标记 <!-- sl-block --> 与块级录音时长标记 <!-- sl-rec:N -->
+    if (/^<!--\s*sl-block\s*-->$/i.test(trimmed)) {
+      flushText();
+      i += 1;
+      continue;
+    }
+    const recMatch = trimmed.match(/^<!--\s*sl-rec:(\d+)\s*-->$/i);
+    if (recMatch) {
+      flushText();
+      const sec = parseInt(recMatch[1], 10);
+      if (sec > 0) {
+        pendingRecSec = (pendingRecSec ?? 0) + sec;
+      }
+      i += 1;
+      continue;
+    }
+
     // 1. 代码围栏 ```lang ... ```
     const fenceMatch = trimmed.match(/^```([a-zA-Z0-9_-]*)\s*$/);
     if (fenceMatch) {
@@ -85,7 +124,7 @@ export function parseBlocksFromMarkdown(md: string): EditorBlock[] {
       while (end < lines.length && !/^\s*```\s*$/.test(lines[end])) end++;
       if (end < lines.length) {
         flushText();
-        blocks.push({
+        pushBlock({
           id: nextBlockId(),
           type: 'code',
           title: lang,
@@ -101,7 +140,7 @@ export function parseBlocksFromMarkdown(md: string): EditorBlock[] {
       const single = trimmed.match(/^\$\$(.+)\$\$$/);
       if (single) {
         flushText();
-        blocks.push({ id: nextBlockId(), type: 'math', content: single[1].trim() });
+        pushBlock({ id: nextBlockId(), type: 'math', content: single[1].trim() });
         i += 1;
         continue;
       }
@@ -117,7 +156,7 @@ export function parseBlocksFromMarkdown(md: string): EditorBlock[] {
           if (idx === 0 || idx === arr.length - 1) return x.length > 0;
           return true;
         });
-        blocks.push({
+        pushBlock({
           id: nextBlockId(),
           type: 'math',
           content: combined.join('\n').trim(),
@@ -152,7 +191,7 @@ export function parseBlocksFromMarkdown(md: string): EditorBlock[] {
       }
       if (balance <= 0 && end < lines.length) {
         flushText();
-        blocks.push({
+        pushBlock({
           id: nextBlockId(),
           type: 'math',
           content: lines.slice(i, end + 1).join('\n').trim(),
@@ -167,7 +206,7 @@ export function parseBlocksFromMarkdown(md: string): EditorBlock[] {
     if (headingM) {
       flushText();
       const lv = Math.max(1, Math.min(6, headingM[1].length)) as HeadingLevel;
-      blocks.push({
+      pushBlock({
         id: nextBlockId(),
         type: 'heading',
         level: lv,
@@ -213,7 +252,7 @@ export function parseBlocksFromMarkdown(md: string): EditorBlock[] {
               : cls === 'notice-box-red'
                 ? 'red-box'
                 : 'callout';
-        blocks.push({ id: nextBlockId(), type, content: inner });
+        pushBlock({ id: nextBlockId(), type, content: inner });
         i = end + 1;
         continue;
       }
@@ -234,7 +273,7 @@ export function parseBlocksFromMarkdown(md: string): EditorBlock[] {
           .map((l) => l.replace(/^    /, '').replace(/^  /, ''))
           .join('\n')
           .trim();
-        blocks.push({ id: nextBlockId(), type: 'details', title: summary, content: inner });
+        pushBlock({ id: nextBlockId(), type: 'details', title: summary, content: inner });
         i = end + 1;
         continue;
       }
@@ -244,7 +283,7 @@ export function parseBlocksFromMarkdown(md: string): EditorBlock[] {
     const mdImg = trimmed.match(/^!\[([^\]]*)\]\(([^)\s]+)\)\s*$/);
     if (mdImg) {
       flushText();
-      blocks.push({ id: nextBlockId(), type: 'image', title: mdImg[1], content: mdImg[2], width: '' });
+      pushBlock({ id: nextBlockId(), type: 'image', title: mdImg[1], content: mdImg[2], width: '' });
       i += 1;
       continue;
     }
@@ -256,7 +295,7 @@ export function parseBlocksFromMarkdown(md: string): EditorBlock[] {
       const width = attrs.match(/width\s*:\s*([^;"']+)/i)?.[1]?.trim() ?? '';
       if (src) {
         flushText();
-        blocks.push({ id: nextBlockId(), type: 'image', title: alt, content: src, width });
+        pushBlock({ id: nextBlockId(), type: 'image', title: alt, content: src, width });
         i += 1;
         continue;
       }
@@ -265,7 +304,7 @@ export function parseBlocksFromMarkdown(md: string): EditorBlock[] {
     // 7. 分割线 ---
     if (/^---+$/.test(trimmed)) {
       flushText();
-      blocks.push({ id: nextBlockId(), type: 'hr', content: '---' });
+      pushBlock({ id: nextBlockId(), type: 'hr', content: '---' });
       i += 1;
       continue;
     }
@@ -281,25 +320,27 @@ export function parseBlocksFromMarkdown(md: string): EditorBlock[] {
   return blocks;
 }
 
-/** 将块列表无损序列化回 Markdown + HTML 字符串 */
+/** 将块列表无损序列化回 Markdown + HTML 字符串（保留相邻正文块边界与块级录音时长标记） */
 export function serializeBlocksToMarkdown(blocks: EditorBlock[]): string {
   const parts: string[] = [];
+  let prevEmittedType: BlockType | null = null;
   for (const b of blocks) {
+    let chunk = '';
     switch (b.type) {
       case 'text': {
         const t = b.content.replace(/^\n+|\n+$/g, '');
-        if (t) parts.push(t);
+        if (t) chunk = t;
         break;
       }
       case 'heading': {
         const lv = Math.max(1, Math.min(6, b.level ?? 2));
         const t = (b.content || '').replace(/\r?\n/g, ' ').trim();
-        if (t) parts.push(`${'#'.repeat(lv)} ${t}`);
+        if (t) chunk = `${'#'.repeat(lv)} ${t}`;
         break;
       }
       case 'math': {
         const inner = (b.content || '').trim();
-        parts.push(`$$\n${inner}\n$$`);
+        chunk = `$$\n${inner}\n$$`;
         break;
       }
       case 'blue-box':
@@ -315,11 +356,11 @@ export function serializeBlocksToMarkdown(blocks: EditorBlock[]): string {
           .split('\n')
           .map((l) => (l.trim() ? `  ${l}` : ''))
           .join('\n');
-        parts.push(`<div class="${cls}">\n\n${indented}\n\n</div>`);
+        chunk = `<div class="${cls}">\n\n${indented}\n\n</div>`;
         break;
       }
       case 'callout': {
-        parts.push(`<div class="callout">\n  <span class="icon">※</span>\n  <p>${b.content || ''}</p>\n</div>`);
+        chunk = `<div class="callout">\n  <span class="icon">※</span>\n  <p>${b.content || ''}</p>\n</div>`;
         break;
       }
       case 'details': {
@@ -327,28 +368,36 @@ export function serializeBlocksToMarkdown(blocks: EditorBlock[]): string {
           .split('\n')
           .map((l) => (l.trim() ? `  ${l}` : ''))
           .join('\n');
-        parts.push(`<details>\n  <summary>${b.title || '标题'}</summary>\n  <div>\n\n${indented}\n\n  </div>\n</details>`);
+        chunk = `<details>\n  <summary>${b.title || '标题'}</summary>\n  <div>\n\n${indented}\n\n  </div>\n</details>`;
         break;
       }
       case 'code': {
-        parts.push(`\`\`\`${b.title || ''}\n${b.content || ''}\n\`\`\``);
+        chunk = `\`\`\`${b.title || ''}\n${b.content || ''}\n\`\`\``;
         break;
       }
       case 'image': {
         const alt = b.title || '图片';
         const src = (b.content || '').trim();
         if (b.width && b.width.trim()) {
-          parts.push(`<img src="${src}" alt="${alt}" style="width: ${b.width.trim()}; max-width: 100%; height: auto;">`);
+          chunk = `<img src="${src}" alt="${alt}" style="width: ${b.width.trim()}; max-width: 100%; height: auto;">`;
         } else {
-          parts.push(`![${alt}](${src})`);
+          chunk = `![${alt}](${src})`;
         }
         break;
       }
       case 'hr': {
-        parts.push('---');
+        chunk = '---';
         break;
       }
     }
+    if (!chunk) continue;
+    // 相邻正文块写入轻量注释分隔符，下次重新打开/编辑时保持各自独立，不再自动合并
+    if (b.type === 'text' && prevEmittedType === 'text') {
+      parts.push('<!-- sl-block -->');
+    }
+    const recPrefix = b.recordingSec && b.recordingSec > 0 ? `<!-- sl-rec:${Math.round(b.recordingSec)} -->\n` : '';
+    parts.push(`${recPrefix}${chunk}`);
+    prevEmittedType = b.type;
   }
   return parts.join('\n\n');
 }
@@ -469,12 +518,18 @@ export function splitTextBlockByParagraphs(blocks: EditorBlock[], blockId: strin
   }
 
   if (expanded.length <= 1 && expanded[0]?.type === 'text') return blocks;
+  if (blocks[idx].recordingSec && blocks[idx].recordingSec! > 0 && expanded.length > 0) {
+    expanded[0] = {
+      ...expanded[0],
+      recordingSec: (expanded[0].recordingSec ?? 0) + blocks[idx].recordingSec!,
+    };
+  }
   const next = [...blocks];
   next.splice(idx, 1, ...expanded);
   return next;
 }
 
-/** 将当前正文块合并到上一个正文块中 */
+/** 将当前正文块合并到上一个正文块中（若两块均含录音时长则自动相加） */
 export function mergeTextBlockWithPrev(blocks: EditorBlock[], blockId: string): EditorBlock[] {
   const idx = blocks.findIndex((b) => b.id === blockId);
   if (idx <= 0) return blocks;
@@ -482,8 +537,13 @@ export function mergeTextBlockWithPrev(blocks: EditorBlock[], blockId: string): 
   const merged = [blocks[idx - 1].content.trimEnd(), blocks[idx].content.trimStart()]
     .filter(Boolean)
     .join('\n\n');
+  const combinedRec = (blocks[idx - 1].recordingSec ?? 0) + (blocks[idx].recordingSec ?? 0);
   const next = [...blocks];
-  next.splice(idx - 1, 2, { ...blocks[idx - 1], content: merged });
+  next.splice(idx - 1, 2, {
+    ...blocks[idx - 1],
+    content: merged,
+    recordingSec: combinedRec > 0 ? combinedRec : undefined,
+  });
   return next;
 }
 

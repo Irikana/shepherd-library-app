@@ -3,7 +3,7 @@
 // 0.0.15.5：移除「毛玻璃」主题，新增「暖米 / 雾蓝 / 森绿」三个温和主题
 // 0.0.15.10：标签颜色可设置（内置与自定义标签均可）；新增「网站联系方式」编辑（网站冻结顶栏读取）
 import React, { useEffect, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useSettingsStore } from '../src/store/settings-store';
 import { useConfigStore } from '../src/store/config-store';
@@ -168,16 +168,20 @@ export default function SettingsScreen() {
 
   return (
     <ScrollView style={s.container} contentContainerStyle={s.content}>
-      <Text style={s.sectionTitle}>离线语音转文字</Text>
-      <Pressable style={s.asrEntryCard} onPress={() => router.push('/asr-models')}>
-        <View style={{ flex: 1 }}>
-          <Text style={s.asrEntryTitle}>语音识别模型管理</Text>
-          <Text style={s.asrEntryDesc}>{asrSummary}</Text>
-        </View>
-        <Text style={s.asrEntryArrow}>管理 ›</Text>
-      </Pressable>
+      {Platform.OS === 'android' && (
+        <>
+          <Text style={s.sectionTitle}>离线语音转文字</Text>
+          <Pressable style={s.asrEntryCard} onPress={() => router.push('/asr-models')}>
+            <View style={{ flex: 1 }}>
+              <Text style={s.asrEntryTitle}>语音识别模型管理</Text>
+              <Text style={s.asrEntryDesc}>{asrSummary}</Text>
+            </View>
+            <Text style={s.asrEntryArrow}>管理 ›</Text>
+          </Pressable>
+        </>
+      )}
 
-      <Text style={[s.sectionTitle, { marginTop: SPACING.md }]}>主题</Text>
+      <Text style={[s.sectionTitle, Platform.OS === 'android' && { marginTop: SPACING.md }]}>主题</Text>
       <View style={s.optionGroup}>
         {OPTIONS.map((o) => {
           const active = themeMode === o.key;

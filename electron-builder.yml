@@ -1,0 +1,32 @@
+# SlyWrite 桌面端打包配置（Windows x64 NSIS 安装包）
+appId: io.github.irikana.shepherdlibrary.desktop
+productName: SlyWrite
+
+files:
+  - desktop/**/*
+  - dist-web/**/*
+  - package.json
+  - '!node_modules/**/*'
+
+extraMetadata:
+  main: desktop/main.js
+
+asar: false
+
+directories:
+  output: desktop-build
+  buildResources: desktop/buildResources
+
+win:
+  target:
+    - nsis
+  icon: src/assets/shephrdsLibraryWriteWithBackround.png
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: SlyWrite
+  artifactName: slywrite-setup-win-x64.exe

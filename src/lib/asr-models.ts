@@ -232,3 +232,27 @@ export function formatDurationClock(totalSec: number): string {
   }
   return `${mm}:${ss}`;
 }
+
+/** 解析 MetaForm 中的录音时长字符串（支持 MM:SS、HH:MM:SS、X时Y分Z秒、纯秒数）为秒数 */
+export function parseDurationSeconds(raw?: string | null): number {
+  const s = (raw || '').trim();
+  if (!s) return 0;
+  const colon = s.match(/^(\d+):(\d{1,2})(?::(\d{1,2}))?$/);
+  if (colon) {
+    if (colon[3] !== undefined) {
+      return parseInt(colon[1], 10) * 3600 + parseInt(colon[2], 10) * 60 + parseInt(colon[3], 10);
+    }
+    return parseInt(colon[1], 10) * 60 + parseInt(colon[2], 10);
+  }
+  let total = 0;
+  let matched = false;
+  const hM = s.match(/(\d+)\s*(?:小时|时|h)/i);
+  const mM = s.match(/(\d+)\s*(?:分钟|分|m(?!s))/i);
+  const sM = s.match(/(\d+)\s*(?:秒|s)/i);
+  if (hM) { total += parseInt(hM[1], 10) * 3600; matched = true; }
+  if (mM) { total += parseInt(mM[1], 10) * 60; matched = true; }
+  if (sM) { total += parseInt(sM[1], 10); matched = true; }
+  if (matched) return total;
+  const plain = Number(s);
+  return Number.isFinite(plain) && plain > 0 ? Math.round(plain) : 0;
+}

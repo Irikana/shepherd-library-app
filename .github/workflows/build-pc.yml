@@ -1,0 +1,98 @@
+name: Build PC
+
+# 与 Build APK 完全独立：仅共用 package.json 的三位版本号 A.B.C。
+# push main / 手动触发 = 测试构建（产物版本 A.B.C-<run_number>，保留 30 天 artifact）；
+# 推送 vA.B.C 标签 = 正式发布（产出 Windows x64 NSIS 安装包 slywrite-setup-win-x64.exe 并附到该 Release）。
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable Win32 long paths
+        run: |
+          Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name 'LongPathsEnabled' -Value 1 -Type DWord
+          "LongPathsEnabled now: $((Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name 'LongPathsEnabled').LongPathsEnabled)"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Inject build number (test builds only)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        run: node scripts/ci-version.js "${{ github.run_number }}"
+
+      - name: Export web bundle (with hydration strip)
+        run: npm run build:web
+
+      - name: Build Windows NSIS installer (electron-builder)
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npx electron-builder --win nsis --x64 --publish never *>&1 | Tee-Object -FilePath eb.log; exit $LASTEXITCODE
+
+      - name: Surface build log on failure
+        if: failure()
+        shell: pwsh
+        run: |
+          if (Test-Path eb.log) {
+            $tail = (Get-Content eb.log -Tail 60) -join '%0A'
+            $tail = $tail -replace "`r", ''
+            Write-Output ('::error::electron-builder tail -> ' + $tail)
+          } else {
+            Write-Output '::error::electron-builder produced no log file'
+          }
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pc-build-log-${{ github.run_number }}
+          path: eb.log
+          retention-days: 7
+
+      - name: Read version
+        id: version
+        shell: bash
+        run: echo "ver=v$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Windows Installer Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: slywrite-${{ steps.version.outputs.ver }}-win-setup
+          path: desktop-build/slywrite-setup-win-x64.exe
+          retention-days: 30
+
+      - name: Attach Windows Installer to GitHub Release (official builds only)
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          NOTES="changelog/CHANGELOG-${TAG#v}.md"
+          EXE="desktop-build/slywrite-setup-win-x64.exe"
+          test -f "${EXE}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${EXE}" --clobber
+          else
+            gh release create "${TAG}" \
+              "${EXE}" \
+              --title "SlyWrite ${TAG}" \
+              --notes "牧羊人图书馆写作管理 App（Android / Windows）发布。更新说明见 ${NOTES}" \
+              || gh release upload "${TAG}" "${EXE}" --clobber
+          fi

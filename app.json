@@ -2,7 +2,7 @@
   "expo": {
     "name": "SlyWrite",
     "slug": "shepherd-library-app",
-    "version": "0.0.30",
+    "version": "0.0.31",
     "orientation": "portrait",
     "scheme": "shepherd-library",
     "userInterfaceStyle": "automatic",
@@ -25,7 +25,7 @@
     },
     "web": {
       "bundler": "metro",
-      "output": "server"
+      "output": "static"
     },
     "plugins": [
       "expo-router",

@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>更新日志 - SlyWrite · 牧羊人图书馆</title>
+  <meta name="description" content="SlyWrite 版本更新日志与历史安装包下载（Android APK / Windows EXE）">
+  <link rel="stylesheet" href="./css/style.css">
+  <link rel="stylesheet" href="./css/library-refit.css">
+  <link rel="stylesheet" href="./css/slywrite-pages.css">
+  <script>(function(){var d={};try{d=JSON.parse(localStorage.getItem('sl_site-pref')||'{}')||{}}catch(e){}var h=document.documentElement;function s(k,v){h.setAttribute('data-sl-'+k,d[k]||v)}s('palette','classic');s('type','songti');s('size','normal');s('measure','normal');h.setAttribute('data-sl-indent',d.indent===false?'off':'on');var m='system';try{m=JSON.parse(localStorage.getItem('sl_theme')||'"system"')}catch(e){}var k=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches;h.setAttribute('data-sl-variant',(m==='dark'||(m==='system'&&k))?'dark':'light')})();</script>
+</head>
+<body>
+  <nav class="sw-top-bar" aria-label="站点导航">
+    <div class="sw-top-bar-inner">
+      <div class="sw-top-nav">
+        <a href="./index.html">SlyWrite 下载</a>
+        <a href="./changelog.html" class="active">更新日志</a>
+        <a href="https://github.com/Irikana/shepherd-library-app/releases" target="_blank" rel="noopener">GitHub Releases</a>
+        <a href="https://irikana.github.io/">牧羊人图书馆</a>
+      </div>
+      <button type="button" id="theme-toggle" class="sw-theme-btn" aria-label="切换浅色或深色主题">切换深色</button>
+    </div>
+  </nav>
+
+  <header class="main-container logo-align">
+    <div class="logo-header-row">
+      <img src="./image/logo.png" class="logo-border logo-container logo-img-custom" alt="牧羊人图书馆 Logo">
+      <img src="./image/logo_text.png" class="logo-size logo-size-custom" alt="牧羊人图书馆">
+    </div>
+    <div class="slogan-container">
+      <hr class="slogan-line slogan-line-left"><span class="slogan-text">存放所有知识之地</span>
+      <hr class="slogan-line slogan-line-right">
+    </div>
+    <div class="section-padding page-title-main">SlyWrite 更新日志</div>
+    <div class="page-date">历史版本记录与加速镜像下载</div>
+  </header>
+
+  <main class="content-row content-bg-white">
+    <div class="content-width-limiter">
+      <div class="content-main">
+        <section class="page-header-section">
+          <div class="sw-probe-panel">
+            <div class="sw-probe-head">
+              <span class="sw-probe-title">历史安装包下载线路</span>
+              <div class="sw-release-assets" id="mirror-switch"></div>
+            </div>
+            <div class="sw-probe-tip" style="margin-top:0">切换线路后，下方每个版本的 APK / EXE 下载链接会立即同步更新。</div>
+          </div>
+
+          <div id="release-list">
+            <p>正在加载发布记录…</p>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="footer-row footer-gradient">
+    <div class="nav-center">
+      <div class="padding-10 copyright-color copyright-text">&copy; 2027 牧羊人图书馆 Shepherd's Library · SlyWrite</div>
+    </div>
+  </footer>
+
+  <button type="button" title="回到顶部" class="float-button back-to-top">
+    回到<br>顶部
+  </button>
+
+  <script>
+    (function () {
+      var REPO = 'Irikana/shepherd-library-app';
+      var CHANNELS = [
+        { id: 'hk', label: '香港节点', prefix: 'https://hk.gh-proxy.com/' },
+        { id: 'gh1', label: '备用节点 1', prefix: 'https://gh-proxy.com/' },
+        { id: 'gh2', label: '备用节点 2', prefix: 'https://gh-proxy.org/' },
+        { id: 'official', label: 'GitHub 官方', prefix: '' }
+      ];
+      var selectedId = 'hk';
+      var cachedReleases = [];
+
+      function getChannel(id) {
+        for (var i = 0; i < CHANNELS.length; i++) if (CHANNELS[i].id === id) return CHANNELS[i];
+        return CHANNELS[0];
+      }
+
+      function esc(s) {
+        return String(s || '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      function fmtDate(iso) {
+        if (!iso) return '';
+        var d = new Date(iso);
+        if (isNaN(d.getTime())) return iso;
+        return d.getFullYear() + '年' + (d.getMonth() + 1) + '月' + d.getDate() + '日';
+      }
+
+      function renderMirrorSwitch() {
+        var el = document.getElementById('mirror-switch');
+        if (!el) return;
+        el.innerHTML = CHANNELS.map(function (c) {
+          var active = c.id === selectedId;
+          return '<button type="button" class="sw-probe-btn" data-id="' + c.id + '" style="' +
+            (active ? 'background:var(--color-accent,#003366);color:#fff;' : '') + '">' + c.label + '</button>';
+        }).join('');
+        var btns = el.querySelectorAll('button');
+        for (var i = 0; i < btns.length; i++) {
+          btns[i].addEventListener('click', function () {
+            selectedId = this.getAttribute('data-id') || 'hk';
+            renderMirrorSwitch();
+            renderReleases();
+          });
+        }
+      }
+
+      function renderReleases() {
+        var el = document.getElementById('release-list');
+        if (!el) return;
+        if (!cachedReleases.length) return;
+        var ch = getChannel(selectedId);
+        el.innerHTML = cachedReleases.map(function (rel) {
+          var assets = (rel.assets || []).map(function (a) {
+            var href = ch.prefix ? (ch.prefix + a.browser_download_url) : a.browser_download_url;
+            var mb = a.size ? ' (' + (a.size / 1048576).toFixed(1) + ' MB)' : '';
+            return '<a class="sw-asset-link" href="' + esc(href) + '" target="_blank" rel="noopener">下载 ' + esc(a.name) + mb + '</a>';
+          }).join('');
+          return '<article class="sw-release-card">' +
+            '<div class="sw-release-head">' +
+            '<span class="sw-release-tag">' + esc(rel.tag_name) + '</span>' +
+            '<span class="sw-release-date">' + esc(fmtDate(rel.published_at)) + '</span>' +
+            '</div>' +
+            '<div class="sw-release-body">' + esc(rel.body || '常规功能更新与问题修复。') + '</div>' +
+            '<div class="sw-release-assets">' + assets +
+            '<a class="sw-asset-link" href="' + esc(rel.html_url) + '" target="_blank" rel="noopener">查看 Release 页面</a>' +
+            '</div>' +
+            '</article>';
+        }).join('');
+      }
+
+      document.addEventListener('DOMContentLoaded', function () {
+        renderMirrorSwitch();
+        var listEl = document.getElementById('release-list');
+        fetch('https://api.github.com/repos/' + REPO + '/releases?per_page=30', { cache: 'no-store' })
+          .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+          .then(function (list) {
+            cachedReleases = (list || []).filter(function (r) { return !r.draft && !r.prerelease; });
+            if (!cachedReleases.length) {
+              listEl.innerHTML = '<p>暂无公开发布版本。</p>';
+              return;
+            }
+            renderReleases();
+          })
+          .catch(function () {
+            listEl.innerHTML = '<div class="quote-box-grey"><div class="left-align">无法直连 GitHub API 获取发布列表，请前往 <a href="https://github.com/' + REPO + '/releases" target="_blank" rel="noopener" class="ext-link">GitHub Releases</a> 查看，或返回 <a href="./index.html" class="link-to-page">下载首页</a> 使用国内加速节点获取最新版。</div></div>';
+          });
+
+        var b2t = document.querySelector('.back-to-top');
+        if (b2t) b2t.addEventListener('click', function () { window.scrollTo({ top: 0, behavior: 'smooth' }); });
+
+        var tbtn = document.getElementById('theme-toggle');
+        function syncTheme() {
+          if (!tbtn) return;
+          var isDark = document.documentElement.getAttribute('data-sl-variant') === 'dark';
+          tbtn.textContent = isDark ? '切换浅色' : '切换深色';
+        }
+        syncTheme();
+        if (tbtn) {
+          tbtn.addEventListener('click', function () {
+            var next = document.documentElement.getAttribute('data-sl-variant') === 'dark' ? 'light' : 'dark';
+            document.documentElement.setAttribute('data-sl-variant', next);
+            try { localStorage.setItem('sl_theme', JSON.stringify(next)); } catch (e) {}
+            syncTheme();
+          });
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

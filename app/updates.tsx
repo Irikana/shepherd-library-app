@@ -1,42 +1,75 @@
-// 更新与版本页：检查 App 最新 Release、下载 APK、显示网站版本、访问 SlyWrite 网站
-// 从 App 仓库（shepherd-library-app）检查 App 更新与下载 APK；
-// 从网站仓库（Irikana.github.io）显示牧羊人图书馆网站版本
-// 下载：App 内下载（进度条），完成后唤起系统安装界面；
-// Android 8+ 需「安装未知应用」权限（manifest 声明 REQUEST_INSTALL_PACKAGES），
-// 安装失败时引导用户去系统设置开启，或回退浏览器下载
-import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+// 更新与镜像页：检查最新 Release、多节点延迟与速度探测、按平台下载 Android APK 或 Windows PC 安装包
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Linking,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import * as FileSystem from 'expo-file-system';
 import * as IntentLauncher from 'expo-intent-launcher';
 import Constants from 'expo-constants';
 import { useRouter } from 'expo-router';
-import { fetchAppRelease, fetchSiteRelease, LATEST_APK_URL, SLYWRITE_SITE_URL, compareVersions, type ReleaseInfo } from '../src/lib/releases';
+import {
+  DOWNLOAD_CHANNELS,
+  LATEST_APK_URL,
+  LATEST_PC_URL,
+  SLYWRITE_SITE_URL,
+  apkUrlOf,
+  channelUrlFor,
+  compareVersions,
+  fetchAppRelease,
+  fetchSiteRelease,
+  formatSpeed,
+  orderedChannels,
+  pcSetupUrlOf,
+  probeDownloadChannels,
+  type ChannelProbeResult,
+  type DownloadChannel,
+  type ReleaseInfo,
+} from '../src/lib/releases';
 import { SPACING, useTheme, type Palette } from '../src/theme';
 
 const APP_VERSION = Constants.expoConfig?.version ?? '0.0.0';
-
-/** App 自身的 Android 包名（用于「安装未知应用」权限设置页跳转） */
 const ANDROID_PACKAGE = 'io.github.irikana.shepherdlibrary';
+const IS_WEB_OR_PC = Platform.OS === 'web';
 
 function formatDate(iso: string): string {
+  if (!iso) return '—';
   try {
     const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
     return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
   } catch {
     return iso;
   }
 }
 
-/**
- * 唤起系统安装界面；若系统未授予「安装未知应用」权限（Android 8+ 需要），
- * 引导用户去系统设置开启，或回退浏览器下载。
- */
-const launchInstaller = async (contentUri: string): Promise<boolean> => {
+function openExternalUrl(url: string): void {
+  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+    const bridge = (window as unknown as { desktopBridge?: { openExternal?: (u: string) => Promise<void> } })
+      .desktopBridge;
+    if (bridge?.openExternal) {
+      void bridge.openExternal(url);
+      return;
+    }
+    window.open(url, '_blank', 'noopener');
+    return;
+  }
+  Linking.openURL(url).catch(() => Alert.alert('无法打开链接', url));
+}
+
+const launchInstaller = async (contentUri: string, fallbackUrl: string): Promise<boolean> => {
   try {
     await IntentLauncher.startActivityAsync('android.intent.action.VIEW', {
       data: contentUri,
       type: 'application/vnd.android.package-archive',
-      flags: 1, // FLAG_GRANT_READ_URI_PERMISSION
+      flags: 1,
     });
     return true;
   } catch {
@@ -47,12 +80,12 @@ const launchInstaller = async (contentUri: string): Promise<boolean> => {
         onPress: () => {
           IntentLauncher.startActivityAsync('android.settings.MANAGE_UNKNOWN_APP_SOURCES', {
             data: `package:${ANDROID_PACKAGE}`,
-          }).catch(() => Linking.openURL(LATEST_APK_URL).catch(() => {}));
+          }).catch(() => openExternalUrl(fallbackUrl));
         },
       },
       {
         text: '浏览器下载',
-        onPress: () => Linking.openURL(LATEST_APK_URL).catch(() => {}),
+        onPress: () => openExternalUrl(fallbackUrl),
       },
     ]);
     return false;
@@ -62,21 +95,22 @@ const launchInstaller = async (contentUri: string): Promise<boolean> => {
 export default function UpdatesScreen() {
   const router = useRouter();
   const { colors } = useTheme();
-  const s = createStyles(colors);
+  const s = useMemo(() => createStyles(colors), [colors]);
 
-  // App 版本检查
   const [appChecking, setAppChecking] = useState(true);
   const [appRelease, setAppRelease] = useState<ReleaseInfo | null>(null);
   const [appError, setAppError] = useState<string | null>(null);
 
-  // 网站版本
   const [siteChecking, setSiteChecking] = useState(true);
   const [siteRelease, setSiteRelease] = useState<ReleaseInfo | null>(null);
-  const [siteError, setSiteError] = useState<string | null>(null);
 
-  // 下载状态
+  const [selectedChannelId, setSelectedChannelId] = useState<DownloadChannel['id']>('hk');
+  const [probing, setProbing] = useState(false);
+  const [probeMap, setProbeMap] = useState<Partial<Record<DownloadChannel['id'], ChannelProbeResult>>>({});
+
   const [downloading, setDownloading] = useState(false);
-  const [downloadProgress, setDownloadProgress] = useState(0); // 0-100
+  const [downloadProgress, setDownloadProgress] = useState(0);
+  const [activeChannelLabel, setActiveChannelLabel] = useState('');
 
   const checkApp = useCallback(async () => {
     setAppChecking(true);
@@ -93,119 +127,168 @@ export default function UpdatesScreen() {
 
   const checkSite = useCallback(async () => {
     setSiteChecking(true);
-    setSiteError(null);
     try {
       const r = await fetchSiteRelease();
       setSiteRelease(r);
-    } catch (err) {
-      setSiteError((err as Error).message);
+    } catch {
+      // 网站版本读取失败不阻塞主流程
     } finally {
       setSiteChecking(false);
     }
   }, []);
 
   useEffect(() => {
-    checkApp();
-    checkSite();
+    void checkApp();
+    void checkSite();
   }, [checkApp, checkSite]);
 
-  /** 在 App 内直接下载 APK，显示进度条，完成后通过系统 Intent 自动弹出安装界面（Android） */
+  const targetOfficialUrl = IS_WEB_OR_PC ? pcSetupUrlOf(appRelease) : apkUrlOf(appRelease);
+  const selectedChannel =
+    DOWNLOAD_CHANNELS.find((c) => c.id === selectedChannelId) ?? DOWNLOAD_CHANNELS[0];
+
+  const handleProbe = async () => {
+    if (probing) return;
+    setProbing(true);
+    const init: Partial<Record<DownloadChannel['id'], ChannelProbeResult>> = {};
+    for (const ch of DOWNLOAD_CHANNELS) {
+      init[ch.id] = { id: ch.id, status: 'testing' };
+    }
+    setProbeMap(init);
+    try {
+      const results = await probeDownloadChannels(targetOfficialUrl, (res) => {
+        setProbeMap((prev) => ({ ...prev, [res.id]: res }));
+      });
+      // 自动高亮最快线路（不强制覆盖用户手选，但若当前选中线路失败则切到最快线路）
+      const okList = results.filter((r) => r.status === 'ok');
+      const curRes = results.find((r) => r.id === selectedChannelId);
+      if (okList.length > 0 && (!curRes || curRes.status !== 'ok')) {
+        const best = okList.reduce((a, b) => {
+          const sa = a.speedBytesPerSec ?? Math.max(1, 10000 - (a.latencyMs ?? 9999));
+          const sb = b.speedBytesPerSec ?? Math.max(1, 10000 - (b.latencyMs ?? 9999));
+          return sb > sa ? b : a;
+        });
+        setSelectedChannelId(best.id);
+      }
+    } finally {
+      setProbing(false);
+    }
+  };
+
+  const fastestInfo = useMemo(() => {
+    let fastestId: DownloadChannel['id'] | null = null;
+    let bestScore = -1;
+    let peakSpeed = 0;
+    for (const ch of DOWNLOAD_CHANNELS) {
+      const st = probeMap[ch.id];
+      if (!st || st.status !== 'ok') continue;
+      const spd = st.speedBytesPerSec ?? 0;
+      if (spd > peakSpeed) peakSpeed = spd;
+      const score = spd > 0 ? spd : Math.max(1, 10000 - (st.latencyMs ?? 9999));
+      if (score > bestScore) {
+        bestScore = score;
+        fastestId = ch.id;
+      }
+    }
+    return { fastestId, peakSpeed };
+  }, [probeMap]);
+
+  /** PC 端：按当前选中镜像通道在系统浏览器拉起 Windows 安装包下载 */
+  const downloadPcSetup = () => {
+    const url = channelUrlFor(pcSetupUrlOf(appRelease), selectedChannel);
+    openExternalUrl(url);
+  };
+
+  /** Android 端：按所选线路优先、其余镜像与官方依次回退下载 APK 并唤起安装 */
   const downloadApk = async () => {
+    const officialUrl = apkUrlOf(appRelease);
+    const channels = orderedChannels(selectedChannelId);
+    const preferredMirrorUrl = channelUrlFor(officialUrl, selectedChannel);
+
     try {
       setDownloading(true);
       setDownloadProgress(0);
-      // 优先用具体版本的 asset URL（镜像代理不跟随 /latest 重定向）
-      const apkAsset = appRelease?.assets?.find((a) => a.name === 'app-release.apk');
-      const officialUrl = apkAsset?.browser_download_url || LATEST_APK_URL;
-      // 镜像代理（国内加速），失败回退官方
-      // 注：ghproxy.com 已失效（301 跳转 ghfast.top，后者仍 302 回 GitHub），改用 gh-proxy.com
-      const mirrorUrl = officialUrl.startsWith('https://github.com/')
-        ? `https://gh-proxy.com/${officialUrl}`
-        : null;
       const targetTag = appRelease?.tagName?.replace(/^v/, '') || 'latest';
       const fileUri = `${FileSystem.cacheDirectory}app-release-${targetTag}.apk`;
 
-      // 若已存在同版本安装包（未安装），直接唤起安装界面，不重复下载
       const existing = await FileSystem.getInfoAsync(fileUri);
-      if (existing.exists && existing.size > 1024 * 1024) {
+      if (existing.exists && (existing.size ?? 0) > 1024 * 1024) {
         const contentUri = await FileSystem.getContentUriAsync(fileUri);
-        await launchInstaller(contentUri);
+        await launchInstaller(contentUri, preferredMirrorUrl);
         return;
       }
 
-      // 清理其他残留（不同版本的历史安装包）
       const dirUri = FileSystem.cacheDirectory ?? '';
       try {
         const cached = await FileSystem.readDirectoryAsync(dirUri);
         for (const f of cached) {
           if (f.startsWith('app-release-') && f.endsWith('.apk') && f !== `app-release-${targetTag}.apk`) {
-            await FileSystem.deleteAsync(`${dirUri}${f}`).catch(() => {});
+            await FileSystem.deleteAsync(`${dirUri}${f}`, { idempotent: true }).catch(() => {});
           }
         }
-      } catch { /* 目录读取失败忽略 */ }
+      } catch {
+        // Ignore
+      }
 
-      // 带进度回调的下载（优先镜像，失败回退官方）
-      // 进度：镜像若未返回 Content-Length（totalBytesExpectedToWrite=0），显示"下载中…"而非卡 0%
       const downloadFrom = async (u: string) => {
-        const dl = FileSystem.createDownloadResumable(
-          u,
-          fileUri,
-          {},
-          (progress) => {
-            const expected = progress.totalBytesExpectedToWrite;
-            const written = progress.totalBytesWritten;
-            if (expected > 0) {
-              setDownloadProgress(Math.round((written / expected) * 100));
-            } else if (written > 0) {
-              // 未知总大小但有已下载字节：进度条显示不确定状态（脉冲），百分比文案用 100 以外标记
-              setDownloadProgress(101);
-            }
-          },
-        );
-        return dl.downloadAsync();
+        await FileSystem.deleteAsync(fileUri, { idempotent: true }).catch(() => {});
+        const dl = FileSystem.createDownloadResumable(u, fileUri, {}, (progress) => {
+          const expected = progress.totalBytesExpectedToWrite;
+          const written = progress.totalBytesWritten;
+          if (expected > 0) {
+            setDownloadProgress(Math.round((written / expected) * 100));
+          } else if (written > 0) {
+            setDownloadProgress(101);
+          }
+        });
+        const res = await dl.downloadAsync();
+        if (!res || (res.status !== 200 && res.status !== 206)) {
+          throw new Error(`HTTP ${res?.status ?? 'ERR'}`);
+        }
+        const info = await FileSystem.getInfoAsync(fileUri);
+        if (!info.exists || (info.size ?? 0) < 1024 * 1024) {
+          throw new Error('下载文件不完整');
+        }
+        return res;
       };
 
       let result = null;
-      if (mirrorUrl) {
+      for (const ch of channels) {
+        setActiveChannelLabel(ch.label);
+        setDownloadProgress(0);
         try {
-          result = await downloadFrom(mirrorUrl);
+          result = await downloadFrom(channelUrlFor(officialUrl, ch));
+          if (result?.uri) break;
         } catch {
           result = null;
         }
       }
-      if (!result || !result.uri) {
-        result = await downloadFrom(officialUrl);
-      }
-      if (!result || !result.uri) throw new Error('下载失败');
+      if (!result?.uri) throw new Error('全部下载线路均失败');
 
-      // Android：通过 IntentLauncher 打开安装界面（失败时引导开启安装权限）
       const contentUri = await FileSystem.getContentUriAsync(result.uri);
-      await launchInstaller(contentUri);
-    } catch (err) {
-      // 兜底：跳转浏览器下载
-      Alert.alert('自动安装失败', '将打开浏览器下载，下载完成后请手动点击通知安装。');
-      Linking.openURL(LATEST_APK_URL).catch(() =>
-        Alert.alert('无法下载', '请稍后重试或访问 SlyWrite 网站。'),
-      );
+      await launchInstaller(contentUri, preferredMirrorUrl);
+    } catch {
+      Alert.alert('自动下载失败', '将使用当前所选线路在浏览器中下载安装包。', [
+        { text: '取消', style: 'cancel' },
+        { text: '浏览器下载', onPress: () => openExternalUrl(preferredMirrorUrl || LATEST_APK_URL) },
+      ]);
     } finally {
       setDownloading(false);
       setDownloadProgress(0);
+      setActiveChannelLabel('');
     }
   };
 
-  const openDownload = () => {
+  const handlePrimaryDownload = () => {
     if (downloading) return;
-    downloadApk();
-  };
-
-  const openSite = () => {
-    Linking.openURL(SLYWRITE_SITE_URL).catch(() => Alert.alert('无法打开网站链接'));
+    if (IS_WEB_OR_PC) {
+      downloadPcSetup();
+    } else {
+      void downloadApk();
+    }
   };
 
   const hasNewer = appRelease ? compareVersions(appRelease.tagName, APP_VERSION) > 0 : false;
-
-  // 网站版本格式化（网站 Release tag 可能是 alpha 格式，直接显示）
-  const siteVersionStr = siteRelease ? siteRelease.tagName : (siteChecking ? '…' : '—');
+  const siteVersionStr = siteRelease ? siteRelease.tagName : siteChecking ? '…' : '—';
 
   return (
     <ScrollView style={s.container} contentContainerStyle={s.content}>
@@ -213,13 +296,13 @@ export default function UpdatesScreen() {
       <Text style={s.sectionTitle}>当前版本</Text>
       <View style={s.box}>
         <View style={s.row}>
-          <Text style={s.rowLabel}>App 版本</Text>
+          <Text style={s.rowLabel}>SlyWrite（{IS_WEB_OR_PC ? 'Windows / Web' : 'Android'}）</Text>
           <Text style={s.rowValue}>v{APP_VERSION}</Text>
         </View>
       </View>
 
-      {/* App 最新版本（来自 shepherd-library-app 仓库） */}
-      <Text style={s.sectionTitle}>App 最新版本</Text>
+      {/* 最新版本与下载 */}
+      <Text style={s.sectionTitle}>最新版本</Text>
       {appChecking ? (
         <View style={[s.box, s.centerBox]}>
           <ActivityIndicator color={colors.accent} />
@@ -228,7 +311,7 @@ export default function UpdatesScreen() {
       ) : appError ? (
         <View style={[s.box, s.centerBox]}>
           <Text style={s.errorText}>{appError}</Text>
-          <Pressable style={[s.refreshBtn, s.retryBtn]} onPress={checkApp} disabled={appChecking}>
+          <Pressable style={[s.refreshBtn, s.retryBtn]} onPress={() => void checkApp()} disabled={appChecking}>
             <Text style={s.refreshText}>重试</Text>
           </Pressable>
         </View>
@@ -241,69 +324,168 @@ export default function UpdatesScreen() {
               {hasNewer ? '（有新版本）' : '（已是最新）'}
             </Text>
           </View>
-          <Text style={s.rowLabelSmall}>发布时间</Text>
-          <Text style={s.rowText}>{formatDate(appRelease.publishedAt)}</Text>
+          {!!appRelease.publishedAt && (
+            <>
+              <Text style={s.rowLabelSmall}>发布时间</Text>
+              <Text style={s.rowText}>{formatDate(appRelease.publishedAt)}</Text>
+            </>
+          )}
           {!!appRelease.body && (
             <>
               <Text style={s.rowLabelSmall}>更新内容</Text>
               <Text style={s.rowText}>{appRelease.body.slice(0, 500)}</Text>
             </>
           )}
-          {/* 下载/安装按钮 + 进度条 */}
+
           <Pressable
             style={[s.downloadBtn, downloading && s.btnDisabled]}
-            onPress={openDownload}
+            onPress={handlePrimaryDownload}
             disabled={downloading}
           >
             <Text style={s.downloadBtnText}>
-              {downloading ? (downloadProgress === 101 ? '下载中…' : `下载中… ${downloadProgress}%`) : `下载并安装 APK（${appRelease.tagName}）`}
+              {downloading
+                ? downloadProgress === 101
+                  ? `下载中（${activeChannelLabel}）…`
+                  : `下载中 ${downloadProgress}%（${activeChannelLabel}）`
+                : IS_WEB_OR_PC
+                  ? `下载 Windows 安装包（${appRelease.tagName} · ${selectedChannel.label}）`
+                  : `下载并安装 APK（${appRelease.tagName} · ${selectedChannel.label}）`}
             </Text>
           </Pressable>
+
           {downloading && (
             <View style={s.progressWrap}>
               <View style={s.progressBar}>
-                <View style={[s.progressFill, downloadProgress === 101 && s.progressIndeterminate]} />
+                <View
+                  style={[
+                    s.progressFill,
+                    downloadProgress === 101
+                      ? s.progressIndeterminate
+                      : { width: `${Math.min(100, Math.max(0, downloadProgress))}%` },
+                  ]}
+                />
               </View>
               <Text style={s.progressText}>{downloadProgress === 101 ? '…' : `${downloadProgress}%`}</Text>
             </View>
           )}
+
+          <View style={s.altRow}>
+            <Pressable
+              style={s.altBtn}
+              onPress={() => openExternalUrl(channelUrlFor(apkUrlOf(appRelease), selectedChannel))}
+            >
+              <Text style={s.altBtnText}>浏览器下载 APK</Text>
+            </Pressable>
+            <Pressable
+              style={s.altBtn}
+              onPress={() => openExternalUrl(channelUrlFor(pcSetupUrlOf(appRelease) || LATEST_PC_URL, selectedChannel))}
+            >
+              <Text style={s.altBtnText}>下载 PC 安装包</Text>
+            </Pressable>
+          </View>
         </View>
       ) : (
         <View style={[s.box, s.centerBox]}>
-          <Text style={s.hint}>暂无发布版本。构建完成后会自动发布，届时可在此检查更新。</Text>
-          <Pressable style={s.siteBtn} onPress={openSite}>
-            <Text style={s.siteBtnText}>访问 SlyWrite 网站</Text>
-          </Pressable>
+          <Text style={s.hint}>暂无发布版本。构建完成后可在此检查更新。</Text>
         </View>
       )}
 
-      {/* 重新检查 App 更新 */}
-      <Pressable style={s.refreshBtn} onPress={checkApp} disabled={appChecking}>
-        <Text style={s.refreshText}>{appChecking ? '检查中…' : '重新检查'}</Text>
-      </Pressable>
-
-      {/* 牧羊人图书馆网站版本 */}
-      <Text style={s.sectionTitle}>牧羊人图书馆网站</Text>
+      {/* 下载线路测速与切换 */}
+      <Text style={s.sectionTitle}>下载镜像与延迟检测</Text>
       <View style={s.box}>
-        <View style={s.row}>
-          <Text style={s.rowLabel}>网站版本</Text>
-          <Text style={s.rowValue}>{siteVersionStr}</Text>
+        <View style={s.probeHead}>
+          <Text style={s.probeHeadTitle}>点击任意线路设为首选（失败自动回退）</Text>
+          <Pressable
+            style={[s.probeBtn, probing && s.btnDisabled]}
+            disabled={probing}
+            onPress={() => void handleProbe()}
+          >
+            <Text style={s.probeBtnText}>{probing ? '检测中…' : '检测延迟与速度'}</Text>
+          </Pressable>
         </View>
-        {siteRelease && (
-          <>
-            <Text style={s.rowLabelSmall}>发布时间</Text>
-            <Text style={s.rowText}>{formatDate(siteRelease.publishedAt)}</Text>
-          </>
-        )}
-        <Text style={s.hint}>「网站版本」是牧羊人图书馆网站（irikana.github.io）的版本号，与 App 更新无关</Text>
+
+        <View style={s.channelList}>
+          {DOWNLOAD_CHANNELS.map((ch) => {
+            const r = probeMap[ch.id];
+            const active = selectedChannelId === ch.id;
+            const isFast = fastestInfo.fastestId === ch.id && r?.status === 'ok';
+            let statText = '待测速';
+            let statColor = colors.textLight;
+            let barPct = 0;
+
+            if (r) {
+              if (r.status === 'testing') {
+                statText = '正在检测…';
+              } else if (r.status === 'ok') {
+                statColor = colors.success;
+                const latPart = r.latencyMs ? `延迟 ${r.latencyMs} ms` : '';
+                const spdPart = r.speedBytesPerSec
+                  ? ` · 速度 ${formatSpeed(r.speedBytesPerSec)}`
+                  : r.note
+                    ? ` · ${r.note}`
+                    : '';
+                statText = `${latPart}${spdPart}`;
+                barPct =
+                  r.speedBytesPerSec && fastestInfo.peakSpeed > 0
+                    ? Math.max(10, Math.round((r.speedBytesPerSec / fastestInfo.peakSpeed) * 100))
+                    : 28;
+              } else {
+                statColor = colors.danger;
+                statText = r.note || '超时或无法连接';
+              }
+            }
+
+            return (
+              <Pressable
+                key={ch.id}
+                style={[s.chRow, active && s.chRowActive]}
+                onPress={() => setSelectedChannelId(ch.id)}
+              >
+                <View style={s.chTop}>
+                  <View style={s.chNameWrap}>
+                    <Text style={[s.chName, active && s.chNameActive]}>{ch.label}</Text>
+                    {isFast && <Text style={s.fastTag}>最快</Text>}
+                  </View>
+                  <Text style={[s.chPick, active && s.chPickActive]}>{active ? '当前' : '选用'}</Text>
+                </View>
+                <Text style={[s.chStat, { color: statColor }]}>{statText}</Text>
+                <View style={s.speedTrack}>
+                  <View
+                    style={[
+                      s.speedFill,
+                      isFast && s.speedFillFast,
+                      { width: `${barPct}%` },
+                    ]}
+                  />
+                </View>
+              </Pressable>
+            );
+          })}
+        </View>
+        <Text style={s.hint}>
+          测速仅拉取约 128 KB 分段数据；桌面/网页端若受浏览器跨域策略限制，会自动退回仅测响应延迟。
+        </Text>
       </View>
 
-      {/* SlyWrite 网站 */}
-      <Text style={s.sectionTitle}>SlyWrite 网站</Text>
+      {/* 重新检查 + 更新日志 */}
+      <View style={s.actionPair}>
+        <Pressable style={[s.refreshBtn, { flex: 1, marginBottom: 0 }]} onPress={() => void checkApp()} disabled={appChecking}>
+          <Text style={s.refreshText}>{appChecking ? '检查中…' : '重新检查更新'}</Text>
+        </Pressable>
+        <Pressable style={[s.refreshBtn, { flex: 1, marginBottom: 0 }]} onPress={() => router.push('/changelog')}>
+          <Text style={s.refreshText}>查看更新日志</Text>
+        </Pressable>
+      </View>
+
+      {/* 网站与官网 */}
+      <Text style={[s.sectionTitle, { marginTop: SPACING.lg }]}>牧羊人图书馆与 SlyWrite 官网</Text>
       <View style={s.box}>
-        <Text style={s.rowText}>查看 SlyWrite 介绍、版本说明与下载：</Text>
-        <Pressable style={s.siteBtn} onPress={openSite}>
-          <Text style={s.siteBtnText}>访问 SlyWrite 网站</Text>
+        <View style={s.row}>
+          <Text style={s.rowLabel}>图书馆网站版本</Text>
+          <Text style={s.rowValue}>{siteVersionStr}</Text>
+        </View>
+        <Pressable style={s.siteBtn} onPress={() => openExternalUrl(SLYWRITE_SITE_URL)}>
+          <Text style={s.siteBtnText}>访问 SlyWrite 下载官网（GitHub Pages）</Text>
         </Pressable>
       </View>
 
@@ -317,7 +499,7 @@ export default function UpdatesScreen() {
 const createStyles = (COLORS: Palette) =>
   StyleSheet.create({
     container: { flex: 1, backgroundColor: COLORS.bgSubtle },
-    content: { padding: SPACING.md, paddingBottom: SPACING.xl },
+    content: { padding: SPACING.md, paddingBottom: SPACING.xl, maxWidth: 860, width: '100%', alignSelf: 'center' },
     sectionTitle: {
       fontSize: 14,
       fontWeight: '600',
@@ -344,29 +526,89 @@ const createStyles = (COLORS: Palette) =>
     errorText: { fontSize: 13, color: COLORS.danger, lineHeight: 19 },
     downloadBtn: {
       backgroundColor: COLORS.accent,
-      padding: SPACING.sm + 2,
+      padding: SPACING.sm + 3,
       alignItems: 'center',
       marginTop: SPACING.md,
     },
-    downloadBtnText: { color: '#fff', fontSize: 15, fontWeight: '600' },
+    downloadBtnText: { color: '#fff', fontSize: 14, fontWeight: '600', textAlign: 'center' },
     btnDisabled: { opacity: 0.5 },
+    altRow: { flexDirection: 'row', gap: SPACING.xs, marginTop: SPACING.sm },
+    altBtn: {
+      flex: 1,
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      backgroundColor: COLORS.bgSubtle,
+      paddingVertical: 7,
+      alignItems: 'center',
+    },
+    altBtnText: { fontSize: 12, color: COLORS.textSecondary, fontWeight: '600' },
+    probeHead: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: SPACING.sm,
+      marginBottom: SPACING.sm,
+    },
+    probeHeadTitle: { flex: 1, fontSize: 12.5, color: COLORS.textSecondary, fontWeight: '600' },
+    probeBtn: {
+      borderWidth: 1,
+      borderColor: COLORS.accent,
+      backgroundColor: COLORS.infoBg,
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+    },
+    probeBtnText: { fontSize: 12, color: COLORS.accent, fontWeight: '700' },
+    channelList: { gap: SPACING.xs },
+    chRow: {
+      borderWidth: 1,
+      borderColor: COLORS.border,
+      backgroundColor: COLORS.bgSubtle,
+      padding: SPACING.sm,
+    },
+    chRowActive: { borderColor: COLORS.accent, backgroundColor: COLORS.infoBg },
+    chTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+    chNameWrap: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 },
+    chName: { fontSize: 13, fontWeight: '600', color: COLORS.text },
+    chNameActive: { color: COLORS.accent },
+    fastTag: {
+      fontSize: 10,
+      fontWeight: '700',
+      color: '#fff',
+      backgroundColor: COLORS.success,
+      paddingHorizontal: 5,
+      paddingVertical: 1,
+    },
+    chPick: { fontSize: 11.5, color: COLORS.textLight, fontWeight: '600' },
+    chPickActive: { color: COLORS.accent },
+    chStat: { fontSize: 11.5, marginTop: 4 },
+    speedTrack: {
+      height: 4,
+      backgroundColor: COLORS.border,
+      marginTop: 6,
+      overflow: 'hidden',
+    },
+    speedFill: { height: '100%', backgroundColor: COLORS.accent },
+    speedFillFast: { backgroundColor: COLORS.success },
+    actionPair: { flexDirection: 'row', gap: SPACING.sm, marginBottom: SPACING.sm },
     refreshBtn: {
       borderWidth: 1,
       borderColor: COLORS.accent,
       padding: SPACING.sm + 2,
       alignItems: 'center',
       marginBottom: SPACING.lg,
+      backgroundColor: COLORS.bg,
     },
     retryBtn: { marginTop: SPACING.md, alignSelf: 'center', paddingHorizontal: SPACING.lg, marginBottom: 0 },
-    refreshText: { color: COLORS.accent, fontWeight: '600', fontSize: 14 },
+    refreshText: { color: COLORS.accent, fontWeight: '600', fontSize: 13.5 },
     siteBtn: {
       borderWidth: 1,
       borderColor: COLORS.accent,
       padding: SPACING.sm + 2,
       alignItems: 'center',
       marginTop: SPACING.sm,
+      backgroundColor: COLORS.bgSubtle,
     },
-    siteBtnText: { color: COLORS.accent, fontWeight: '600', fontSize: 14 },
+    siteBtnText: { color: COLORS.accent, fontWeight: '600', fontSize: 13.5 },
     backBtn: {
       borderWidth: 1,
       borderColor: COLORS.border,

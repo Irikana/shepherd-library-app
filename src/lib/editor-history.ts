@@ -9,6 +9,7 @@ export interface HistoryBlockSnap {
   title?: string;
   level?: number;
   width?: string;
+  recordingSec?: number;
 }
 
 export interface EditorSnapshot {

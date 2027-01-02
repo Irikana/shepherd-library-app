@@ -19,6 +19,7 @@ import {
 import { validateArticleHtml } from '../../src/templates/validators';
 import { toCamelCaseFileSlug } from '../../src/lib/path-codec';
 import { generateArticleId, sanitizeArticleId } from '../../src/lib/article-id';
+import { formatDurationClock, parseDurationSeconds } from '../../src/lib/asr-models';
 import { SPACING, useTheme, type Palette } from '../../src/theme';
 import type { ArticleFormData, EntryType } from '../../src/types';
 
@@ -436,12 +437,24 @@ export function ComposeScreen({ entryType }: { entryType?: EntryType }) {
               }
               scrollPosition={initialScroll.body}
               onScroll={(y) => setScrollPosition('body', y)}
-              onRecordingDuration={
+              onRecordingDurationChange={
                 isKnowledge
                   ? undefined
-                  : (dur) => {
-                      setField('recordingDuration', dur);
-                      if (form.articleType !== '录音文章') {
+                  : ({ prevBlockTotal, nextBlockTotal, deltaSec }) => {
+                      const curForm = useComposeStore.getState().form;
+                      const existingSec = parseDurationSeconds(curForm.recordingDuration);
+                      let nextSec: number;
+                      if (prevBlockTotal === 0 && nextBlockTotal === 0) {
+                        nextSec = Math.max(0, existingSec + deltaSec);
+                      } else {
+                        const manualBase =
+                          prevBlockTotal === 0
+                            ? existingSec
+                            : Math.max(0, existingSec - prevBlockTotal);
+                        nextSec = Math.max(0, manualBase + nextBlockTotal);
+                      }
+                      setField('recordingDuration', nextSec > 0 ? formatDurationClock(nextSec) : '');
+                      if (deltaSec > 0 && curForm.articleType !== '录音文章') {
                         setField('articleType', '录音文章');
                       }
                     }

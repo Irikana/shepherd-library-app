@@ -1,4 +1,5 @@
 // 离线语音模型状态与按需下载/卸载管理（持久化偏好 + 磁盘实时状态 + 可取消断点下载）
+import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as FileSystem from 'expo-file-system';
 import { create } from 'zustand';
@@ -115,6 +116,9 @@ export const useAsrStore = create<AsrState>((set, get) => ({
   },
 
   refreshInstalled: async () => {
+    if (Platform.OS !== 'android') {
+      return;
+    }
     const entries = await Promise.all(
       ASR_ENGINES.map(async (e) => [e.id, await checkEngineInstalled(e.id)] as const),
     );
