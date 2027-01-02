@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SlyWrite - 牧羊人图书馆写作管理</title>
+  <meta name="description" content="SlyWrite - 牧羊人图书馆写作管理客户端（Android / Windows PC），支持双标题撰写、块编辑器、离线语音转文字与多镜像加速下载">
+  <meta name="keywords" content="SlyWrite,牧羊人图书馆,写作管理,Android,Windows,离线语音转文字">
+  <link rel="stylesheet" href="./css/style.css">
+  <link rel="stylesheet" href="./css/library-refit.css">
+  <link rel="stylesheet" href="./css/slywrite-pages.css">
+  <script>(function(){var d={};try{d=JSON.parse(localStorage.getItem('sl_site-pref')||'{}')||{}}catch(e){}var h=document.documentElement;function s(k,v){h.setAttribute('data-sl-'+k,d[k]||v)}s('palette','classic');s('type','songti');s('size','normal');s('measure','normal');h.setAttribute('data-sl-indent',d.indent===false?'off':'on');var m='system';try{m=JSON.parse(localStorage.getItem('sl_theme')||'"system"')}catch(e){}var k=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches;h.setAttribute('data-sl-variant',(m==='dark'||(m==='system'&&k))?'dark':'light')})();</script>
+</head>
+<body>
+  <nav class="sw-top-bar" aria-label="站点导航">
+    <div class="sw-top-bar-inner">
+      <div class="sw-top-nav">
+        <a href="./index.html" class="active">SlyWrite 下载</a>
+        <a href="#section-download">镜像测速</a>
+        <a href="#section-features">功能一览</a>
+        <a href="./changelog.html">更新日志</a>
+        <a href="https://irikana.github.io/">牧羊人图书馆</a>
+      </div>
+      <button type="button" id="theme-toggle" class="sw-theme-btn" aria-label="切换浅色或深色主题">切换深色</button>
+    </div>
+  </nav>
+
+  <header class="main-container logo-align">
+    <div class="logo-header-row">
+      <img src="./image/logo.png" class="logo-border logo-container logo-img-custom" alt="牧羊人图书馆 Logo">
+      <img src="./image/logo_text.png" class="logo-size logo-size-custom" alt="牧羊人图书馆">
+    </div>
+    <div class="slogan-container">
+      <hr class="slogan-line slogan-line-left"><span class="slogan-text">存放所有知识之地</span>
+      <hr class="slogan-line slogan-line-right">
+    </div>
+    <div class="section-padding page-title-main">SlyWrite</div>
+    <div class="page-date">牧羊人图书馆 · 写作管理客户端（Android / Windows PC）</div>
+  </header>
+
+  <main class="content-row content-bg-white">
+    <div class="content-width-limiter">
+      <div class="content-main">
+
+        <section class="page-header-section">
+          <h2 id="section-download" class="section-title-text-main">下载与镜像测速</h2>
+          <div class="section-content">
+            <p>SlyWrite 是牧羊人图书馆的跨平台写作与站点管理客户端，现已支持 <strong>Android 手机端</strong> 与 <strong>Windows 电脑安装版</strong>，可直接撰写文章、新闻海报与知识馆词条并同步至站点仓库。</p>
+
+            <div class="function-box-blue">
+              <div class="left-align">
+                <div class="sw-ver-line">
+                  <strong>当前最新版本：</strong>
+                  <span id="current-version" class="sw-ver-badge">v0.0.31</span>
+                  <span id="active-channel-note">当前线路：香港加速节点（推荐）</span>
+                </div>
+                <div class="sw-dl-grid">
+                  <a
+                    id="dl-apk-btn"
+                    href="https://hk.gh-proxy.com/https://github.com/Irikana/shepherd-library-app/releases/latest/download/app-release.apk"
+                    target="_blank"
+                    rel="noopener"
+                    class="sw-dl-btn"
+                  >
+                    下载 Android 安装包（APK）
+                    <span class="sw-dl-sub">arm64-v8a · 内置双引擎离线语音框架</span>
+                  </a>
+                  <a
+                    id="dl-pc-btn"
+                    href="https://hk.gh-proxy.com/https://github.com/Irikana/shepherd-library-app/releases/latest/download/slywrite-setup-win-x64.exe"
+                    target="_blank"
+                    rel="noopener"
+                    class="sw-dl-btn sw-dl-btn-secondary"
+                  >
+                    下载 Windows 电脑安装版（EXE）
+                    <span class="sw-dl-sub">Windows x64 NSIS 安装程序 · 装完秒开</span>
+                  </a>
+                </div>
+                <div class="sw-mirror-links">
+                  直达历史与备用：
+                  <a href="./changelog.html">完整更新日志</a>
+                  ·
+                  <a href="https://github.com/Irikana/shepherd-library-app/releases" target="_blank" rel="noopener">GitHub Releases 全部版本</a>
+                </div>
+              </div>
+            </div>
+
+            <div class="sw-probe-panel">
+              <div class="sw-probe-head">
+                <span class="sw-probe-title">下载线路延迟与速度检测（默认香港加速节点）</span>
+                <button type="button" id="probe-btn" class="sw-probe-btn">检测延迟与速度</button>
+              </div>
+              <div id="channel-list" class="sw-ch-list"></div>
+              <div class="sw-probe-tip">
+                点击任意线路即可同时切换上方 Android APK 与 Windows EXE 的主下载按钮；测速仅拉取约 128 KB 分段数据。若个别节点受浏览器跨域策略限制，将自动切换为仅测响应延迟。
+              </div>
+            </div>
+
+            <div class="quote-box-grey">
+              <div class="left-align">
+                <strong>安装提示</strong>：Android 端首次安装需在系统设置中允许「安装未知来源应用」；Windows 端运行安装程序可自选安装目录并创建桌面快捷方式，后续版本直接覆盖安装即可，Token 采用 Windows DPAPI 加密保存于本机。
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="notice-header page-header-section">
+          <h2 id="section-features" class="section-title-text-main">核心功能</h2>
+          <div class="section-content">
+            <p><strong>文章、新闻与知识馆统一撰写</strong>：支持双标题（中文展示 + 英文小驼峰文件名）、文章标识符防重名、文章性质（录音/手写/信息/实验性）、自定义分类与标签颜色、新闻板块与原图海报发布，以及知识馆「概述 / 详细说明 / 历史」三节结构化词条。</p>
+            <p><strong>块级可视化编辑器</strong>：正文段落、H1–H6 自动编号标题、独立 LaTeX 数学公式块（实时 MathJax 预览）、蓝框/灰引/红警/提示条/折叠块/代码块/图片宽幅，支持块间快捷插入、精准拖动排序、紧凑大纲排序模式、行内附着脚注与软件内快速滑块。</p>
+            <p><strong>双引擎本机离线语音转文字（Android）</strong>：内置 TinyASR（约 39 MB，极速省内存、流式出字与自动分段）与 SenseVoice-Small INT8（约 230 MB，高精度中英混读）双引擎，按需下载/卸载，支持实时口述、长录音与导入手机音频转写，并自动识别累加各块录音时长。</p>
+            <p><strong>草稿箱与预上线管理</strong>：草稿按改动自动防抖保存；支持将长文静默发布至预上线区阅读审校、随时续写、一键转正为普通文章或海报新闻。</p>
+            <p><strong>仓库内容编辑与资产上传</strong>：直接浏览站点仓库文件树，以元数据表单 / Markdown 正文 / 源码 / 站内样式预览编辑已有文章与页面；支持原图上传至指定目录。</p>
+            <p><strong>多主题与镜像自动更新</strong>：内置 11 套护眼配色主题（浅色/深色/暖米/雾蓝/森绿等）；客户端内置多节点镜像测速与一键更新。</p>
+          </div>
+        </section>
+
+        <section class="notice-header page-header-section">
+          <h2 id="section-links" class="section-title-text-main">相关链接</h2>
+          <div class="section-content">
+            <p>版本记录：<a href="./changelog.html" class="link-to-page">SlyWrite 全部更新日志</a></p>
+            <p>项目仓库：<a href="https://github.com/Irikana/shepherd-library-app" target="_blank" rel="noopener" class="ext-link">Irikana/shepherd-library-app</a></p>
+            <p>图书馆主页：<a href="https://irikana.github.io/" class="link-to-page">牧羊人图书馆主页</a></p>
+            <p>图书馆入口：<a href="https://irikana.github.io/library/library.html" class="link-to-page">牧羊人图书馆馆藏目录</a></p>
+          </div>
+        </section>
+
+      </div>
+    </div>
+  </main>
+
+  <footer class="footer-row footer-gradient">
+    <div class="nav-center">
+      <div class="padding-10 copyright-color copyright-text">&copy; 2027 牧羊人图书馆 Shepherd's Library · SlyWrite<br>跨平台写作与站点管理客户端</div>
+    </div>
+  </footer>
+
+  <button type="button" title="回到顶部" class="float-button back-to-top">
+    回到<br>顶部
+  </button>
+
+  <script>
+    (function () {
+      var REPO = 'Irikana/shepherd-library-app';
+      var FALLBACK_VER = 'v0.0.31';
+      var OFFICIAL_APK = 'https://github.com/' + REPO + '/releases/latest/download/app-release.apk';
+      var OFFICIAL_PC = 'https://github.com/' + REPO + '/releases/latest/download/slywrite-setup-win-x64.exe';
+      var RAW_PKG = 'https://raw.githubusercontent.com/' + REPO + '/main/package.json';
+
+      var CHANNELS = [
+        { id: 'hk', label: '香港加速节点（推荐）', prefix: 'https://hk.gh-proxy.com/' },
+        { id: 'gh1', label: '备用加速节点 1', prefix: 'https://gh-proxy.com/' },
+        { id: 'gh2', label: '备用加速节点 2', prefix: 'https://gh-proxy.org/' },
+        { id: 'official', label: 'GitHub 官方直连', prefix: '' }
+      ];
+
+      var selectedId = 'hk';
+      var probeState = {};
+      var probing = false;
+      var latestApkUrl = OFFICIAL_APK;
+      var latestPcUrl = OFFICIAL_PC;
+
+      var verEl = document.getElementById('current-version');
+      var noteEl = document.getElementById('active-channel-note');
+      var apkBtn = document.getElementById('dl-apk-btn');
+      var pcBtn = document.getElementById('dl-pc-btn');
+      var listEl = document.getElementById('channel-list');
+      var probeBtn = document.getElementById('probe-btn');
+
+      function getChannel(id) {
+        for (var i = 0; i < CHANNELS.length; i++) {
+          if (CHANNELS[i].id === id) return CHANNELS[i];
+        }
+        return CHANNELS[0];
+      }
+
+      function withChannel(url, ch) {
+        return ch.prefix ? (ch.prefix + url) : url;
+      }
+
+      function updateDownloadLinks() {
+        var ch = getChannel(selectedId);
+        if (apkBtn) apkBtn.href = withChannel(latestApkUrl, ch);
+        if (pcBtn) pcBtn.href = withChannel(latestPcUrl, ch);
+        if (noteEl) noteEl.textContent = '当前线路：' + ch.label;
+      }
+
+      function fmtSpeed(bps) {
+        if (!bps || bps <= 0) return '';
+        if (bps >= 1048576) return (bps / 1048576).toFixed(2) + ' MB/s';
+        return Math.round(bps / 1024) + ' KB/s';
+      }
+
+      function renderChannels() {
+        if (!listEl) return;
+        var fastestId = null;
+        var bestScore = -1;
+        var peakSpeed = 0;
+        for (var i = 0; i < CHANNELS.length; i++) {
+          var st = probeState[CHANNELS[i].id];
+          if (!st || st.status !== 'ok') continue;
+          var spd = st.speed || 0;
+          if (spd > peakSpeed) peakSpeed = spd;
+          var score = spd > 0 ? spd : Math.max(1, 10000 - (st.latency || 9999));
+          if (score > bestScore) { bestScore = score; fastestId = CHANNELS[i].id; }
+        }
+
+        var html = [];
+        for (var j = 0; j < CHANNELS.length; j++) {
+          var ch = CHANNELS[j];
+          var r = probeState[ch.id];
+          var active = ch.id === selectedId;
+          var isFast = fastestId === ch.id && r && r.status === 'ok';
+          var statText = '待测速';
+          var statCls = 'sw-ch-stat';
+          var barPct = 0;
+
+          if (r) {
+            if (r.status === 'testing') {
+              statText = '正在检测…';
+            } else if (r.status === 'ok') {
+              statCls += ' ok';
+              statText = (r.latency ? '延迟 ' + r.latency + ' ms' : '') +
+                (r.speed > 0 ? ' · 速度 ' + fmtSpeed(r.speed) : (r.note ? ' · ' + r.note : ''));
+              barPct = (r.speed > 0 && peakSpeed > 0) ? Math.max(10, Math.round((r.speed / peakSpeed) * 100)) : 28;
+            } else {
+              statCls += ' fail';
+              statText = r.note || '超时或无法连接';
+            }
+          }
+
+          html.push(
+            '<button type="button" class="sw-ch-row' + (active ? ' active' : '') + '" data-ch="' + ch.id + '">' +
+            '<div class="sw-ch-top">' +
+            '<span class="sw-ch-name">' + ch.label + (isFast ? '<em class="sw-fast-tag">最快</em>' : '') + '</span>' +
+            '<span class="sw-ch-pick">' + (active ? '当前' : '选用') + '</span>' +
+            '</div>' +
+            '<div class="' + statCls + '">' + statText + '</div>' +
+            '<div class="sw-speed-track"><div class="sw-speed-fill' + (isFast ? ' fastest' : '') + '" style="width:' + barPct + '%"></div></div>' +
+            '</button>'
+          );
+        }
+        listEl.innerHTML = html.join('');
+        var rows = listEl.querySelectorAll('.sw-ch-row');
+        for (var k = 0; k < rows.length; k++) {
+          rows[k].addEventListener('click', function () {
+            selectedId = this.getAttribute('data-ch') || 'hk';
+            updateDownloadLinks();
+            renderChannels();
+          });
+        }
+      }
+
+      function probeOne(ch) {
+        var url = withChannel(latestApkUrl, ch);
+        var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+        var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 6000) : null;
+        var start = Date.now();
+        var opts = { method: 'GET', headers: { Range: 'bytes=0-131071' }, cache: 'no-store' };
+        if (ctrl) opts.signal = ctrl.signal;
+
+        return fetch(url, opts)
+          .then(function (res) {
+            var lat = Math.max(1, Date.now() - start);
+            if (res.status === 206) {
+              return res.arrayBuffer().then(function (buf) {
+                if (timer) clearTimeout(timer);
+                var sec = Math.max(0.05, (Date.now() - start) / 1000);
+                probeState[ch.id] = { status: 'ok', latency: lat, speed: buf.byteLength / sec };
+                renderChannels();
+              });
+            }
+            if (timer) clearTimeout(timer);
+            if (ctrl) ctrl.abort();
+            if (res.ok) {
+              probeState[ch.id] = { status: 'ok', latency: lat, speed: 0, note: '已连通' };
+            } else {
+              probeState[ch.id] = { status: 'fail', note: 'HTTP ' + res.status };
+            }
+            renderChannels();
+          })
+          .catch(function () {
+            if (timer) clearTimeout(timer);
+            var start2 = Date.now();
+            var ctrl2 = typeof AbortController === 'function' ? new AbortController() : null;
+            var timer2 = ctrl2 ? setTimeout(function () { ctrl2.abort(); }, 5000) : null;
+            var opts2 = { method: 'GET', mode: 'no-cors', cache: 'no-store' };
+            if (ctrl2) opts2.signal = ctrl2.signal;
+            return fetch(url, opts2)
+              .then(function () {
+                if (timer2) clearTimeout(timer2);
+                probeState[ch.id] = { status: 'ok', latency: Math.max(1, Date.now() - start2), speed: 0, note: '已连通（仅测延迟）' };
+                renderChannels();
+              })
+              .catch(function () {
+                if (timer2) clearTimeout(timer2);
+                probeState[ch.id] = { status: 'fail', note: '超时或无法连接' };
+                renderChannels();
+              });
+          });
+      }
+
+      function fetchJson(url, timeoutMs) {
+        var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+        var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, timeoutMs || 5000) : null;
+        return fetch(url, ctrl ? { signal: ctrl.signal, cache: 'no-store' } : { cache: 'no-store' })
+          .then(function (r) { if (timer) clearTimeout(timer); return r.ok ? r.json() : null; })
+          .catch(function () { if (timer) clearTimeout(timer); return null; });
+      }
+
+      function compareVer(a, b) {
+        var pa = String(a || '').replace(/^v/i, '').split('.').map(function (n) { return parseInt(n, 10) || 0; });
+        var pb = String(b || '').replace(/^v/i, '').split('.').map(function (n) { return parseInt(n, 10) || 0; });
+        var len = Math.max(pa.length, pb.length, 4);
+        for (var i = 0; i < len; i++) {
+          if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+        }
+        return 0;
+      }
+
+      function loadLatestVersion() {
+        var mirrorPkgUrls = [
+          'https://hk.gh-proxy.com/' + RAW_PKG,
+          'https://gh-proxy.com/' + RAW_PKG,
+          'https://gh-proxy.org/' + RAW_PKG
+        ];
+        function tryMirrors(idx) {
+          if (idx >= mirrorPkgUrls.length) {
+            if (verEl) verEl.textContent = FALLBACK_VER;
+            return;
+          }
+          fetchJson(mirrorPkgUrls[idx], 5000).then(function (pkg) {
+            if (pkg && pkg.version) {
+              var tag = 'v' + String(pkg.version).replace(/^v/i, '');
+              if (verEl) verEl.textContent = tag;
+              latestApkUrl = 'https://github.com/' + REPO + '/releases/download/' + tag + '/app-release.apk';
+              latestPcUrl = 'https://github.com/' + REPO + '/releases/download/' + tag + '/slywrite-setup-win-x64.exe';
+              updateDownloadLinks();
+            } else {
+              tryMirrors(idx + 1);
+            }
+          });
+        }
+
+        fetchJson('https://api.github.com/repos/' + REPO + '/releases?per_page=15', 5000)
+          .then(function (list) {
+            if (!list || !list.length) { tryMirrors(0); return; }
+            var best = null;
+            for (var i = 0; i < list.length; i++) {
+              var rel = list[i];
+              if (rel.draft || rel.prerelease) continue;
+              if (!best || compareVer(rel.tag_name, best.tag_name) > 0) best = rel;
+            }
+            if (!best || !best.tag_name) { tryMirrors(0); return; }
+            if (verEl) verEl.textContent = best.tag_name;
+            var assets = best.assets || [];
+            for (var j = 0; j < assets.length; j++) {
+              if (assets[j].name === 'app-release.apk') latestApkUrl = assets[j].browser_download_url;
+              if (assets[j].name === 'slywrite-setup-win-x64.exe' || /\.exe$/i.test(assets[j].name)) {
+                latestPcUrl = assets[j].browser_download_url;
+              }
+            }
+            updateDownloadLinks();
+          })
+          .catch(function () { tryMirrors(0); });
+      }
+
+      document.addEventListener('DOMContentLoaded', function () {
+        updateDownloadLinks();
+        renderChannels();
+        loadLatestVersion();
+
+        if (probeBtn) {
+          probeBtn.addEventListener('click', function () {
+            if (probing) return;
+            probing = true;
+            probeBtn.disabled = true;
+            probeBtn.textContent = '检测中…';
+            for (var i = 0; i < CHANNELS.length; i++) probeState[CHANNELS[i].id] = { status: 'testing' };
+            renderChannels();
+            Promise.all(CHANNELS.map(probeOne)).finally(function () {
+              probing = false;
+              probeBtn.disabled = false;
+              probeBtn.textContent = '重新测速';
+            });
+          });
+        }
+
+        var b2t = document.querySelector('.back-to-top');
+        if (b2t) {
+          b2t.addEventListener('click', function () {
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          });
+        }
+
+        var tbtn = document.getElementById('theme-toggle');
+        function syncTheme() {
+          if (!tbtn) return;
+          var isDark = document.documentElement.getAttribute('data-sl-variant') === 'dark';
+          tbtn.textContent = isDark ? '切换浅色' : '切换深色';
+        }
+        syncTheme();
+        if (tbtn) {
+          tbtn.addEventListener('click', function () {
+            var next = document.documentElement.getAttribute('data-sl-variant') === 'dark' ? 'light' : 'dark';
+            document.documentElement.setAttribute('data-sl-variant', next);
+            try { localStorage.setItem('sl_theme', JSON.stringify(next)); } catch (e) {}
+            syncTheme();
+          });
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
