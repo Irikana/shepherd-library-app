@@ -4,8 +4,11 @@
 // 0.0.15.10：标签颜色可设置（内置与自定义标签均可）；新增「网站联系方式」编辑（网站冻结顶栏读取）
 import React, { useEffect, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useRouter } from 'expo-router';
 import { useSettingsStore } from '../src/store/settings-store';
 import { useConfigStore } from '../src/store/config-store';
+import { useAsrStore } from '../src/store/asr-store';
+import { formatBytes, getEngineSpec } from '../src/lib/asr-models';
 import { TagColorPicker } from '../src/components/TagColorPicker';
 import { PressFX } from '../src/components/PressFX';
 import { DEFAULT_CONTACT_CHANNELS, type ContactChannel } from '../src/lib/site-config';
@@ -32,10 +35,20 @@ const OPTIONS: { key: ThemeMode; label: string; desc: string }[] = [
 ];
 
 export default function SettingsScreen() {
+  const router = useRouter();
   const themeMode = useSettingsStore((s) => s.themeMode);
   const setThemeMode = useSettingsStore((s) => s.setThemeMode);
+  const asrInstalled = useAsrStore((st) => st.installed);
+  const asrDefaultEngine = useAsrStore((st) => st.defaultEngine);
   const { colors, isDark } = useTheme();
   const s = createStyles(colors);
+
+  const installedCount = Object.values(asrInstalled).filter((it) => it.installed).length;
+  const totalAsrBytes = Object.values(asrInstalled).reduce((sum, it) => sum + (it.totalBytes ?? 0), 0);
+  const asrSummary =
+    installedCount > 0
+      ? `已装 ${installedCount} 个模型（${formatBytes(totalAsrBytes)}）· 默认：${getEngineSpec(asrDefaultEngine).shortName}`
+      : '尚未下载模型 · 支持 TinyASR 与 SenseVoice 双引擎按需下载/卸载';
 
   // 站点配置
   const categories = useConfigStore((st) => st.categories);
@@ -155,7 +168,16 @@ export default function SettingsScreen() {
 
   return (
     <ScrollView style={s.container} contentContainerStyle={s.content}>
-      <Text style={s.sectionTitle}>主题</Text>
+      <Text style={s.sectionTitle}>离线语音转文字</Text>
+      <Pressable style={s.asrEntryCard} onPress={() => router.push('/asr-models')}>
+        <View style={{ flex: 1 }}>
+          <Text style={s.asrEntryTitle}>语音识别模型管理</Text>
+          <Text style={s.asrEntryDesc}>{asrSummary}</Text>
+        </View>
+        <Text style={s.asrEntryArrow}>管理 ›</Text>
+      </Pressable>
+
+      <Text style={[s.sectionTitle, { marginTop: SPACING.md }]}>主题</Text>
       <View style={s.optionGroup}>
         {OPTIONS.map((o) => {
           const active = themeMode === o.key;
@@ -480,4 +502,16 @@ const createStyles = (COLORS: Palette) =>
     aboutName: { fontSize: 16, fontWeight: '700', color: COLORS.accent },
     aboutDesc: { fontSize: 13, color: COLORS.textSecondary, marginTop: 4 },
     aboutLine: { fontSize: 12, color: COLORS.textLight, marginTop: SPACING.sm, lineHeight: 18 },
+    asrEntryCard: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      borderWidth: 1,
+      borderColor: COLORS.accent,
+      backgroundColor: COLORS.bg,
+      padding: SPACING.md,
+      gap: SPACING.sm,
+    },
+    asrEntryTitle: { fontSize: 15, fontWeight: '700', color: COLORS.text },
+    asrEntryDesc: { fontSize: 12, color: COLORS.textLight, marginTop: 4, lineHeight: 17 },
+    asrEntryArrow: { fontSize: 13, fontWeight: '700', color: COLORS.accent },
   });

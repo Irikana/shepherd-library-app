@@ -2,7 +2,7 @@
   "expo": {
     "name": "SlyWrite",
     "slug": "shepherd-library-app",
-    "version": "0.0.29",
+    "version": "0.0.30",
     "orientation": "portrait",
     "scheme": "shepherd-library",
     "userInterfaceStyle": "automatic",
@@ -34,7 +34,8 @@
         {
           "photosPermission": "允许 SlyWrite 访问相册，以选择新闻海报图片。"
         }
-      ]
+      ],
+      "./plugins/with-slywrite-asr"
     ],
     "experiments": {
       "tsconfigPaths": true

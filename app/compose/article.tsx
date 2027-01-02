@@ -436,6 +436,16 @@ export function ComposeScreen({ entryType }: { entryType?: EntryType }) {
               }
               scrollPosition={initialScroll.body}
               onScroll={(y) => setScrollPosition('body', y)}
+              onRecordingDuration={
+                isKnowledge
+                  ? undefined
+                  : (dur) => {
+                      setField('recordingDuration', dur);
+                      if (form.articleType !== '录音文章') {
+                        setField('articleType', '录音文章');
+                      }
+                    }
+              }
             />
           </View>
         </View>

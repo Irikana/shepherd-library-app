@@ -18,6 +18,9 @@ jobs:
     # 创建 GitHub Release 需要 contents: write（仓库默认只读时会失败）
     permissions:
       contents: write
+    env:
+      TINYASR_COMMIT: 82df8aaa266baacd80f54f80459028dd24e55b31
+      SHERPA_ONNX_VERSION: 2.0.4
     steps:
       - uses: actions/checkout@v4
 
@@ -76,6 +79,72 @@ jobs:
           else
             node scripts/ci-version.js "${{ github.run_number }}"
           fi
+
+      - name: Cache Sherpa-ONNX Android AAR
+        id: cache-sherpa
+        uses: actions/cache@v4
+        with:
+          path: native/android/libs/sherpa-onnx.aar
+          key: sherpa-onnx-static-aar-${{ env.SHERPA_ONNX_VERSION }}
+
+      - name: Download Sherpa-ONNX Android AAR
+        if: steps.cache-sherpa.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p native/android/libs
+          URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/v${SHERPA_ONNX_VERSION}/sherpa-onnx-static-link-onnxruntime-${SHERPA_ONNX_VERSION}.aar"
+          echo "Downloading $URL"
+          curl -fSL --retry 3 --retry-delay 5 "$URL" -o native/android/libs/sherpa-onnx.aar
+          unzip -tq native/android/libs/sherpa-onnx.aar
+          ls -lh native/android/libs/sherpa-onnx.aar
+
+      - name: Cache TinyASR arm64-v8a JNI library
+        id: cache-tinyasr
+        uses: actions/cache@v4
+        with:
+          path: native/android/jniLibs/arm64-v8a/libtinyasr_jni.so
+          key: tinyasr-jni-arm64-${{ env.TINYASR_COMMIT }}-${{ hashFiles('native/tinyasr-jni/**') }}
+
+      - name: Setup Rust toolchain (for TinyASR)
+        if: steps.cache-tinyasr.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Build TinyASR arm64-v8a JNI library
+        if: steps.cache-tinyasr.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          NDK_DIR="$(ls -d "$SDK_DIR"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$NDK_DIR" ]; then
+            SDKM="$(command -v sdkmanager || find "$SDK_DIR/cmdline-tools" -type f -name sdkmanager 2>/dev/null | head -n 1)"
+            echo "Installing Android NDK via $SDKM..."
+            "$SDKM" "ndk;26.1.10909125" >/dev/null
+            NDK_DIR="$SDK_DIR/ndk/26.1.10909125"
+          fi
+          NDK_BIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          NDK_CLANG="$NDK_BIN/aarch64-linux-android24-clang"
+          echo "Using NDK clang: $NDK_CLANG"
+          test -x "$NDK_CLANG"
+
+          rm -rf /tmp/tinyasr
+          git clone --no-checkout https://github.com/dkaraush/tinyasr.git /tmp/tinyasr
+          git -C /tmp/tinyasr checkout "${TINYASR_COMMIT}"
+
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_CLANG" \
+            cargo build --manifest-path /tmp/tinyasr/Cargo.toml --release --features c-api --target aarch64-linux-android
+
+          mkdir -p native/android/jniLibs/arm64-v8a
+          "$NDK_CLANG" -shared -fPIC -O2 \
+            -I/tmp/tinyasr/include \
+            native/tinyasr-jni/tinyasr_jni.c \
+            /tmp/tinyasr/target/aarch64-linux-android/release/libtinyasr.a \
+            -Wl,--gc-sections -Wl,--no-undefined -llog -lm -ldl \
+            -o native/android/jniLibs/arm64-v8a/libtinyasr_jni.so
+          "$NDK_BIN/llvm-strip" --strip-unneeded native/android/jniLibs/arm64-v8a/libtinyasr_jni.so || true
+          ls -lh native/android/jniLibs/arm64-v8a/libtinyasr_jni.so
+          "$NDK_BIN/llvm-nm" -D --defined-only native/android/jniLibs/arm64-v8a/libtinyasr_jni.so | grep Java_io_github_irikana
 
       - name: Generate native Android project
         run: npx expo prebuild --platform android --no-install --clean

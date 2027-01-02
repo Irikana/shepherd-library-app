@@ -28,6 +28,7 @@ import { AssetPickerModal, type AssetPickResult } from './AssetPickerModal';
 import { InlineFootnoteText } from './InlineFootnoteText';
 import { MathBlockCard } from './MathBlockCard';
 import { FastScrollSlider, type FastScrollSliderHandle } from './FastScrollSlider';
+import { VoiceInputModal } from './VoiceInputModal';
 import { useTemplatesStore } from '../store/templates-store';
 import { SITE_BASE_URL } from '../lib/config';
 import { countAuthorWords } from '../lib/word-count';
@@ -543,6 +544,7 @@ export function MarkdownEditor({
   currentDir,
   scrollPosition,
   onScroll,
+  onRecordingDuration,
 }: {
   value: string;
   onChangeText: (text: string) => void;
@@ -553,6 +555,7 @@ export function MarkdownEditor({
   currentDir?: string;
   scrollPosition?: number;
   onScroll?: (y: number) => void;
+  onRecordingDuration?: (duration: string) => void;
 }) {
   const router = useRouter();
   const isKnowledge = entryType === 'knowledge';
@@ -587,6 +590,7 @@ export function MarkdownEditor({
   // 块间插入槽状态（null = 未展开；0..blocks.length 表示在对应索引前插入）
   const [insertSlotIndex, setInsertSlotIndex] = useState<number | null>(null);
   const assetInsertIndexRef = useRef<number | null>(null);
+  const [voiceModalVisible, setVoiceModalVisible] = useState(false);
 
   // 软件内快速滑块（imperative handle 零重渲染同步）
   const scrollWrapRef = useRef<View>(null);
@@ -1242,6 +1246,55 @@ export function MarkdownEditor({
     });
   };
 
+  /** 插入离线语音识别文本：支持插入当前块或按段落拆成多个正文块，并可选回填录音时长 */
+  const handleVoiceInsert = (text: string, splitParagraphs: boolean, recordingDuration?: string) => {
+    const clean = text.replace(/\r\n/g, '\n').trim();
+    if (!clean) return;
+    if (recordingDuration && onRecordingDuration) {
+      onRecordingDuration(recordingDuration);
+    }
+    if (mode === 'raw') {
+      const { start, end } = selectionRef.current;
+      const before = value.slice(0, start);
+      const after = value.slice(end);
+      const prefix = splitParagraphs && before.trim().length > 0 && !before.endsWith('\n\n') ? '\n\n' : '';
+      const suffix = splitParagraphs && after.trim().length > 0 && !after.startsWith('\n\n') ? '\n\n' : '';
+      const inserted = `${prefix}${clean}${suffix}`;
+      applyRawInsert(before + inserted + after, start + inserted.length);
+      return;
+    }
+    if (!splitParagraphs) {
+      applyTextToActiveBlock((b, st, en) => {
+        const before = b.slice(0, st);
+        const after = b.slice(en);
+        return { text: before + clean + after, cursor: st + clean.length };
+      });
+      return;
+    }
+    const paras = clean
+      .split(/\n{2,}/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    if (paras.length === 0) return;
+    const newBlocks: EditorBlock[] = paras.map((p) => ({
+      id: nextBlockId(),
+      type: 'text',
+      content: p,
+    }));
+    const idx = blocks.findIndex((b) => b.id === activeBlockIdRef.current);
+    // 如果当前唯一块是空正文块，直接替换掉避免头部留下多余空块
+    if (blocks.length === 1 && blocks[0].type === 'text' && !blocks[0].content.trim()) {
+      activeBlockIdRef.current = newBlocks[newBlocks.length - 1].id;
+      commitBlocks(newBlocks, false, 'discrete');
+      return;
+    }
+    const insertAt = idx >= 0 ? idx + 1 : blocks.length;
+    const next = [...blocks];
+    next.splice(insertAt, 0, ...newBlocks);
+    activeBlockIdRef.current = newBlocks[newBlocks.length - 1].id;
+    commitBlocks(next, false, 'discrete');
+  };
+
   /** 插入附着式脚注小块：在当前文字光标处插入 [^n]，并在原地展开详情输入框（全程免手敲） */
   const insertFootnote = () => {
     let maxN = 0;
@@ -1448,6 +1501,16 @@ export function MarkdownEditor({
               </Text>
             </Pressable>
           )}
+
+          <Pressable
+            style={[s.toolBtn, s.toolBtnTemplates]}
+            onPress={() => {
+              Keyboard.dismiss();
+              setVoiceModalVisible(true);
+            }}
+          >
+            <Text style={[s.toolText, s.toolTextAccent]}>◎ 语音</Text>
+          </Pressable>
 
           <Pressable
             style={[s.toolBtn, s.toolBtnTemplates]}
@@ -2370,6 +2433,14 @@ export function MarkdownEditor({
           </View>
         </View>
       </Modal>
+
+      <VoiceInputModal
+        visible={voiceModalVisible}
+        onClose={() => setVoiceModalVisible(false)}
+        onInsertResult={handleVoiceInsert}
+        canFillRecordingDuration={!isKnowledge && Boolean(onRecordingDuration)}
+        onOpenModelManager={() => router.push('/asr-models')}
+      />
     </View>
   );
 }
