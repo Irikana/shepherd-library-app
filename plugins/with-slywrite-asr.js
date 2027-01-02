@@ -121,6 +121,9 @@ function withSlyWriteAsr(config) {
       const androidRoot = cfg.modRequest.platformProjectRoot;
 
       const srcKtDir = path.join(projectRoot, 'native', 'android', 'asr');
+      if (!fs.existsSync(srcKtDir)) {
+        throw new Error(`[with-slywrite-asr] Missing Kotlin source directory: ${srcKtDir}`);
+      }
       const dstKtDir = path.join(androidRoot, 'app', 'src', 'main', 'java', PKG_PATH);
       copyDirFiles(srcKtDir, dstKtDir, '.kt');
 
